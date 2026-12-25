@@ -31,7 +31,8 @@ void SettingsManager::setLocalPassword(const QString& password) {
     }
     QCryptographicHash hash(QCryptographicHash::Sha256);
     hash.addData(password.toUtf8());
-    m_settings.setValue("local/passwordHash", QString::fromHex(hash.result().toHex()));
+    m_settings.setValue("local/passwordHash",
+                        QString::fromUtf8(hash.result().toHex()));
 }
 
 bool SettingsManager::needPassword() const {
@@ -48,6 +49,10 @@ void SettingsManager::setDefaultResolution(const QString& value) {
 
 int SettingsManager::defaultFps() const {
     return m_settings.value("stream/defaultFps", 30).toInt();
+}
+
+void SettingsManager::setDefaultFValue(int fps) {
+    m_settings.setValue("stream/defaultFps", fps);
 }
 
 void SettingsManager::setDefaultFps(int fps) {
@@ -82,7 +87,7 @@ QString SettingsManager::deviceId() const {
     QString id = m_settings.value("device/id", "").toString();
     if (id.isEmpty()) {
         id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        m_settings.setValue("device/id", id);
+        const_cast<QSettings&>(m_settings).setValue("device/id", id);
     }
     return id;
 }
