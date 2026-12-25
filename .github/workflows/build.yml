@@ -13,15 +13,15 @@ env:
 
 jobs:
   build:
-    runs-on: windows-latest
+    runs-on: windows-2022
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
 
-      - name: Setup Python 3.14
-        uses: actions/setup-python@v6
+      - name: Setup Python 3.13
+        uses: actions/setup-python@v5
         with:
-          python-version: '3.14'
+          python-version: '3.13'
           architecture: 'x64'
 
       - name: Install Qt 6.8
@@ -39,8 +39,14 @@ jobs:
       - name: Configure CMake
         shell: pwsh
         run: |
-          Write-Host "Qt dir: ${{ steps.qt.outputs.dir }}"
-          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=${{ steps.qt.outputs.dir }}"
+          Write-Host "Qt6_DIR=$env:Qt6_DIR"
+          Write-Host "QT_ROOT_DIR=$env:QT_ROOT_DIR"
+          Write-Host "Qt step dir: ${{ steps.qt.outputs.dir }}"
+          $qt = $env:Qt6_DIR
+          if (-not $qt) { $qt = $env:QT_ROOT_DIR }
+          if (-not $qt) { $qt = "${{ steps.qt.outputs.dir }}" }
+          if (-not $qt) { throw "Qt not found" }
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$qt"
 
       - name: Build
         shell: pwsh
@@ -52,8 +58,10 @@ jobs:
         run: |
           $exe = Get-ChildItem -Path build -Recurse -Filter RemoteControl.exe | Select-Object -First 1
           if (-not $exe) { throw "RemoteControl.exe not found" }
-          $windeployqt = Join-Path "${{ steps.qt.outputs.dir }}" "bin\windeployqt.exe"
-          if (-not (Test-Path $windeployqt)) { throw "windeployqt not found" }
+          $qt = $env:Qt6_DIR
+          if (-not $qt) { $qt = $env:QT_ROOT_DIR }
+          $windeployqt = Join-Path $qt "bin\windeployqt.exe"
+          if (-not (Test-Path $windeployqt)) { throw "windeployqt not found: $windeployqt" }
           & $windeployqt --release --no-translations $exe.FullName
 
       - name: Upload EXE
