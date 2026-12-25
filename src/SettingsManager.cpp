@@ -51,10 +51,6 @@ int SettingsManager::defaultFps() const {
     return m_settings.value("stream/defaultFps", 30).toInt();
 }
 
-void SettingsManager::setDefaultFValue(int fps) {
-    m_settings.setValue("stream/defaultFps", fps);
-}
-
 void SettingsManager::setDefaultFps(int fps) {
     m_settings.setValue("stream/defaultFps", fps);
 }
