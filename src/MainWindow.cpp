@@ -98,7 +98,7 @@ void MainWindow::buildUi() {
     m_splitter = new QSplitter(Qt::Horizontal, central);
     mainLayout->addWidget(m_splitter);
     m_splitter->setHandleWidth(6);
-    m_splitter->setChildrenResizable(true);
+    m_splitter->setChildrenCollapsible(false);
 
     auto* leftPanel = new QWidget(m_splitter);
     auto* leftLayout = new QVBoxLayout(leftPanel);
@@ -132,7 +132,7 @@ void MainWindow::buildUi() {
 
     auto* rightPanel = new QWidget(m_splitter);
     auto* rightLayout = new QVBoxLayout(rightPanel);
-    rightLayout->setContentsMargins(8, 8, 8, 8);
+    rightLayout->setContentsMargins(8,  8,  8,  8);
     rightLayout->setSpacing(8);
 
     m_thumbScroll = new QScrollArea(rightPanel);
@@ -304,13 +304,21 @@ void MainWindow::onHostsUpdated(const QVector<HostInfo>& hosts) {
 }
 
 void MainWindow::onHostDiscovered(const HostInfo& host) {
-    if (!m_hosts.contains(host)) m_hosts.append(host);
+    bool found = false;
+    for (const HostInfo& h : m_hosts) {
+        if (h.id == host.id) { found = true; break; }
+    }
+    if (!found) m_hosts.append(host);
     rebuildHostList();
     rebuildThumbnails();
 }
 
 void MainWindow::onHostRemoved(const QString& hostId) {
-    m_hosts.removeAll([&](const HostInfo& h) { return h.id == hostId; });
+    QVector<HostInfo> filtered;
+    for (const HostInfo& h : m_hosts) {
+        if (h.id != hostId) filtered.append(h);
+    }
+    m_hosts = filtered;
     rebuildHostList();
     rebuildThumbnails();
 }
