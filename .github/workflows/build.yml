@@ -16,12 +16,12 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
 
-      - name: Setup Python 3.12
-        uses: actions/setup-python@v6
+      - name: Setup Python 3.13
+        uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: '3.13'
           architecture: 'x64'
 
       - name: Install Qt 6.8
@@ -38,24 +38,24 @@ jobs:
       - name: Configure CMake
         shell: pwsh
         run: |
-          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$env:Qt6_DIR"
+          Write-Host "Qt6_DIR=$env:Qt6_DIR"
+          Write-Host "QT_ROOT_DIR=$env:QT_ROOT_DIR"
+          $qtRoot = $env:Qt6_DIR
+          if (-not $qtRoot) { $qtRoot = $env:QT_ROOT_DIR }
+          Write-Host "Using Qt root: $qtRoot"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$qtRoot"
 
       - name: Build
-        run: cmake --build build --config Release --parallel
+        run: cmake --build build --parallel
 
       - name: Deploy Qt DLLs
         shell: pwsh
         run: |
           $exe = Get-ChildItem -Path build -Recurse -Filter RemoteControl.exe | Select-Object -First 1
           if (-not $exe) { throw "RemoteControl.exe not found" }
-          $windeployqt = $null
-          $found = Get-ChildItem -Path $env:RUNNER_TEMP -Recurse -Filter windeployqt.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($found) { $windeployqt = $found.FullName }
-          if (-not $windeployqt) {
-            $cmd = Get-Command windeployqt -ErrorAction SilentlyContinue
-            if ($cmd) { $windeployqt = $cmd.Source }
-          }
-          if (-not $windeployqt) { throw "windeployqt not found" }
+          $windeployqt = Join-Path $env:Qt6_DIR "bin\windeployqt.exe"
+          if (-not (Test-Path $windeployqt)) { $windeployqt = Join-Path $env:QT_ROOT_DIR "bin\windeployqt.exe" }
+          if (-not (Test-Path $windeployqt)) { throw "windeployqt not found" }
           & $windeployqt --release --no-translations $exe.FullName
 
       - name: Upload EXE
@@ -64,5 +64,5 @@ jobs:
           name: RemoteControl-windows-x64
           if-no-files-found: error
           path: |
-            build/Release/RemoteControl.exe
-            build/Release/*.dll
+            build/RemoteControl.exe
+            build/*.dll
