@@ -41,4 +41,38 @@ private slots:
     void onHostListItemClicked(QListWidgetItem* item);
     void onThumbnailClicked(const QString& hostId);
     void onHostsUpdated(const QVector<HostInfo>& hosts);
-    void onHostDiscovered(const Host... 
+    void onHostDiscovered(const HostInfo& host);
+    void onHostRemoved(const QString& hostId);
+    void onLocalCardClicked();
+
+private:
+    void buildUi();
+    void rebuildHostList();
+    void rebuildThagrams();
+    void rebuildThumbnails();
+    void updateSelectionHighlight();
+    void showPasswordAndConnect(const HostInfo& host);
+
+    QToolBar* m_toolbar = nullptr;
+    QLineEdit* m_search = nullptr;
+    QPushButton* m_btnAdd = nullptr;
+    QPushButton* m_btnRefresh = nullptr;
+    QPushButton* m_btnLang = nullptr;
+    QPushButton* m_btnSettings = nullptr;
+
+    QSplitter* m_splitter = nullptr;
+    QListWidget* m_hostList = nullptr;
+    QWidget* m_localCard = nullptr;
+    QLabel* m_localNameLabel = nullptr;
+    QLabel* m_localInfoLabel = nullptr;
+
+    QScrollArea* m_thumbScroll = nullptr;
+    QWidget* m_thumbContainer = nullptr;
+    QVBoxLayout* m_thumbLayout = nullptr;
+    QLabel* m_versionLabel = nullptr;
+
+    DiscoveryManager* m_discovery = nullptr;
+    QVector<HostInfo> m_hosts;
+    QString m_selectedHostId;
+    QString m_searchText;
+};
