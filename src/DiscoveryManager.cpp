@@ -15,12 +15,13 @@ QString localIpv4() {
     const auto interfaces = QNetworkInterface::allInterfaces();
     for (const QNetworkInterface& iface : interfaces) {
         if (!iface.isValid()) continue;
-        if (!iface.flags().isUp() || iface.flags().isLoopBack()) continue;
+        if (!iface.flags().testFlag(QNetworkInterface::IsUp)
+            || iface.flags().testFlag(QNetworkInterface::IsLoopBack)) continue;
 
         for (const QNetworkAddressEntry& entry : iface.addressEntries()) {
             const QHostAddress& addr = entry.ip();
             if (addr.protocol() == QAbstractSocket::IPv4Protocol
-                && !addr.isLoopBack()
+                && !addr.isLoopback()
                 && !addr.isBroadcast()) {
                 return addr.toString();
             }
@@ -72,7 +73,8 @@ void DiscoveryManager::start() {
     // Join multicast on first usable IPv4 interface
     for (const QNetworkInterface& iface : QNetworkInterface::allInterfaces()) {
         if (!iface.isValid()) continue;
-        if (!iface.flags().isUp() || iface.flags().isLoopBack()) continue;
+        if (!iface.flags().testFlag(QNetworkInterface::IsUp)
+            || iface.flags().testFlag(QNetworkInterface::IsLoopBack)) continue;
         if (m_socket->joinMulticastGroup(QHostAddress(MULTICAST_IP), iface)) {
             break;
         }
@@ -196,7 +198,7 @@ void DiscoveryManager::readPendingDatagrams() {
         data.resize(m_socket->pendingDatagramSize());
         QHostAddress sender;
         quint16 senderPort = 0;
-        if (m_socket->readDatagram(data, &sender, &senderPort) < 0) {
+        if (m_socket->readDatagram(data.data(), data.size(), &sender, &senderPort) < 0) {
             continue;
         }
 
