@@ -10,6 +10,8 @@
 #include <QInputDialog>
 #include <QAction>
 #include <QApplication>
+#include <QStringList>
+#include <QPoint>
 
 SessionWindow::SessionWindow(const HostInfo& host, QWidget* parent)
     : QMainWindow(parent)
@@ -67,7 +69,7 @@ void SessionWindow::buildUi() {
     m_menuBar->addWidget(m_btnFullscreen);
 
     auto* menuBtn = new QPushButton("⋯", m_menuBar);
-    connect(menuBtn, &QPushButton::clicked, this, [this]() {
+    connect(menuBtn, &QPushButton::clicked, this, [this, menuBtn]() {
         auto* menu = new QMenu(this);
         menu->addAction(LanguageManager::tr("exit_connection"), this, &SessionWindow::onExitClicked);
         menu->addSeparator();
