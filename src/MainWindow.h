@@ -8,6 +8,7 @@
 #include "DiscoveryManager.h"
 #include "LanguageManager.h"
 #include "SettingsManager.h"
+#include "SessionManager.h"
 
 class QToolBar;
 class QLineEdit;
@@ -48,10 +49,10 @@ private slots:
 private:
     void buildUi();
     void rebuildHostList();
-    void rebuildThagrams();
     void rebuildThumbnails();
     void updateSelectionHighlight();
     void showPasswordAndConnect(const HostInfo& host);
+    void openSessionWindow(const HostInfo& host);
 
     QToolBar* m_toolbar = nullptr;
     QLineEdit* m_search = nullptr;
@@ -72,6 +73,7 @@ private:
     QLabel* m_versionLabel = nullptr;
 
     DiscoveryManager* m_discovery = nullptr;
+    SessionManager* m_sessionManager = nullptr;
     QVector<HostInfo> m_hosts;
     QString m_selectedHostId;
     QString m_searchText;
