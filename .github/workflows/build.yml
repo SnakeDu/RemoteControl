@@ -60,15 +60,18 @@ jobs:
           if (-not $exe) { throw "RemoteControl.exe not found" }
           $qt = $env:Qt6_DIR
           if (-not $qt) { $qt = $env:QT_ROOT_DIR }
+          if (-not $qt) { $qt = "${{ steps.qt.outputs.dir }}" }
           $windeployqt = Join-Path $qt "bin\windeployqt.exe"
           if (-not (Test-Path $windeployqt)) { throw "windeployqt not found: $windeployqt" }
           & $windeployqt --release --no-translations $exe.FullName
+          if (-not (Test-Path (Join-Path $exe.DirectoryName "platforms\qwindows.dll"))) {
+            throw "platforms/qwindows.dll missing"
+          }
+          Get-ChildItem -Recurse $exe.DirectoryName | Select-Object FullName
 
       - name: Upload EXE
         uses: actions/upload-artifact@v4
         with:
           name: RemoteControl-windows-x64
           if-no-files-found: error
-          path: |
-            build/Release/RemoteControl.exe
-            build/Release/*.dll
+          path: build/Release/
