@@ -22,11 +22,23 @@ bool SessionManager::openSession(const HostInfo& host, QWidget* parent) {
         return false;
     }
 
+    const QString hostId = host.id;
+
     auto* window = new SessionWindow(host, parent);
+    window->setAttribute(Qt::WA_DeleteOnClose, true);
     window->show();
-    connect(window, &QObject::destroyed, this, &SessionManager::onSessionDestroyed);
     m_sessions.append(window);
-    emit sessionOpened(host.id);
+
+    connect(window, &QObject::destroyed, this,
+            [this, window, hostId]() {
+        const int idx = m_sessions.indexOf(window);
+        if (idx >= 0) {
+            m_sessions.removeAt(idx);
+            emit sessionClosed(hostId);
+        }
+    });
+
+    emit sessionOpened(hostId);
     return true;
 }
 
@@ -40,8 +52,9 @@ void SessionManager::closeSession(const QString& hostId) {
 }
 
 void SessionManager::closeAll() {
-    while (!m_sessions.isEmpty()) {
-        SessionWindow* window = m_sessions.takeFirst();
+    const QVector<SessionWindow*> copy = m_sessions;
+    m_sessions.clear();
+    for (SessionWindow* window : copy) {
         if (window) {
             window->deleteLater();
         }
@@ -66,12 +79,8 @@ int SessionManager::maxConnections() const {
 }
 
 void SessionManager::onSessionDestroyed(QObject* obj) {
-    for (int i = 0; i < m_sessions.size(); ++i) {
-        if (m_sessions.at(i) == obj) {
-            const QString hostId = m_sessions.at(i)->host().id;
-            m_sessions.removeAt(i);
-            emit sessionClosed(hostId);
-            return;
-        }
+    const int idx = m_sessions.indexOf(static_cast<SessionWindow*>(obj));
+    if (idx >= 0) {
+        m_sessions.removeAt(idx);
     }
 }
