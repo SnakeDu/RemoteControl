@@ -6,11 +6,15 @@
 #include "LanguageManager.h"
 #include "SettingsManager.h"
 #include "StreamClient.h"
+#include "InputClient.h"
 
 class QToolBar;
 class QPushButton;
 class QLabel;
 class QWidget;
+class QKeyEvent;
+class QMouseEvent;
+class QWheelEvent;
 
 class SessionWindow : public QMainWindow {
     Q_OBJECT
@@ -36,6 +40,9 @@ public:
 public slots:
     void applyLanguage();
 
+signals:
+    void disconnected();
+
 private slots:
     void onExitClicked();
     void onFullscreenClicked();
@@ -51,11 +58,23 @@ private slots:
     void onStreamConnected();
     void onStreamDisconnected();
     void onStreamError(const QString& message);
+    void onInputConnected();
+    void onInputDisconnected();
+
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
+    void keyReleaseEvent(QKeyEvent* event) override;
 
 private:
     void buildUi();
     void startStream();
     void stopStream();
+    void startInput();
+    void stopInput();
+    void updateFloatBar();
+    quint32 qtKeyToVk(int qtKey) const;
+    void sendMouseAt(const QPoint& pos, int type, int button, int wheelDelta);
 
     HostInfo m_host;
     bool m_fullscreen = false;
@@ -65,11 +84,19 @@ private:
     QString m_quality;
 
     StreamClient* m_client = nullptr;
-    QLabel* m_videoLabel = nullptr;
+    InputClient* m_inputClient = nullptr;
+
     QWidget* m_videoWidget = nullptr;
+    QLabel* m_videoLabel = nullptr;
     QToolBar* m_menuBar = nullptr;
     QLabel* m_statusLabel = nullptr;
     QLabel* m_infoLabel = nullptr;
     QPushButton* m_btnFullscreen = nullptr;
     QPushButton* m_btnWindow = nullptr;
+
+    QWidget* m_floatBar = nullptr;
+    QPushButton* m_floatDisconnect = nullptr;
+    QPushButton* m_floatWindow = nullptr;
+
+    int m_pressedButton = -1;
 };
