@@ -120,7 +120,7 @@ void MainWindow::buildUi() {
     setCentralWidget(central);
 
     m_splitter = new QSplitter(Qt::Horizontal, central);
-    mainLayout->addWidget(m_splitfer);
+    mainLayout->addWidget(m_splitter);
     m_splitter->setHandleWidth(6);
     m_splitter->setChildrenCollapsible(false);
 
@@ -403,7 +403,7 @@ void MainWindow::onDisconnectClicked() {
         m_streamServer->stop();
         m_streamServer->start();
     }
-    setBeingControlled(false);
+    setBeingControlled(false, QString());
 }
 
 void MainWindow::onInputClientConnected(const QString& controllerName) {
@@ -412,7 +412,7 @@ void MainWindow::onInputClientConnected(const QString& controllerName) {
 
 void MainWindow::onInputClientDisconnected() {
     if (m_inputServer && m_inputServer->clientCount() == 0) {
-        setBeingControlled(false);
+        setBeingControlled(false, QString());
     }
 }
 
