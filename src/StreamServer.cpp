@@ -56,7 +56,8 @@ void StreamServer::stop() {
 void StreamServer::setFps(int fps) {
     m_fps = fps <= 0 ? 30 : fps;
     if (m_timer) {
-        m_timer->setInterval(1000 / m_f use_fps);
+        m_timer->setInterval(1000 / m_fps);
+        if (!m_timer->isActive()) m_timer->start();
     }
 }
 
