@@ -2,9 +2,13 @@
 
 #include <QGuiApplication>
 #include <QScreen>
+#include <QPixmap>
+#include <QImage>
 #include <QBuffer>
-#include <QDataStream>
+#include <QAbstractSocket>
 #include <QDebug>
+#include <QtEndian>
+#include <cstring>
 
 StreamServer::StreamServer(QObject* parent)
     : QObject(parent) {
@@ -52,8 +56,7 @@ void StreamServer::stop() {
 void StreamServer::setFps(int fps) {
     m_fps = fps <= 0 ? 30 : fps;
     if (m_timer) {
-        m_timer->setInterval(1000 / m_fps);
-        if (!m_timer->isActive()) m_timer->start();
+        m_timer->setInterval(1000 / m_f use_fps);
     }
 }
 
@@ -104,18 +107,25 @@ void StreamServer::captureAndSend() {
 
     QBuffer buffer;
     buffer.open(QIODevice::WriteOnly);
-    image.save(&buffer, "JPEG", m_quality);
+    if (!image.save(&buffer, "JPEG", m_quality)) {
+        buffer.close();
+        return;
+    }
     const QByteArray jpeg = buffer.data();
     buffer.close();
 
     if (jpeg.isEmpty()) return;
 
+    const quint32 len = static_cast<quint32>(jpeg.size());
+    const quint32 lenBE = qToBigEndian(len);
+
     QByteArray packet;
-    QDataStream stream(&packet, QIODevice::WriteOnly);
-    stream << jpeg;
+    packet.resize(4);
+    std::memcpy(packet.data(), &lenBE, sizeof(lenBE));
+    packet.append(jpeg);
 
     for (QTcpSocket* client : m_clients) {
-        if (client && client->state() == QSocketState::ConnectedState) {
+        if (client && client->state() == QAbstractSocket::ConnectedState) {
             client->write(packet);
         }
     }
