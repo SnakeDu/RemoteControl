@@ -39,7 +39,7 @@ add_executable(RemoteControl WIN32
     src/ControlOverlay.cpp
 )
 
-target_include_directaries(RemoteControl PRIVATE src)
+target_include_directories(RemoteControl PRIVATE src)
 target_link_libraries(RemoteControl PRIVATE Qt6::Widgets Qt6::Network)
 
 set_target_properties(RemoteControl PROPERTIES
