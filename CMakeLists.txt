@@ -31,9 +31,15 @@ add_executable(RemoteControl WIN32
     src/StreamServer.cpp
     src/StreamClient.h
     src/StreamClient.cpp
+    src/InputServer.h
+    src/InputServer.cpp
+    src/InputClient.h
+    src/InputClient.cpp
+    src/ControlOverlay.h
+    src/ControlOverlay.cpp
 )
 
-target_include_directories(RemoteControl PRIVATE src)
+target_include_directaries(RemoteControl PRIVATE src)
 target_link_libraries(RemoteControl PRIVATE Qt6::Widgets Qt6::Network)
 
 set_target_properties(RemoteControl PROPERTIES
