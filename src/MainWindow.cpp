@@ -52,11 +52,16 @@ MainWindow::MainWindow(QWidget* parent)
 
     m_sessionManager = new SessionManager(this);
 
+    m_streamServer = new StreamServer(this);
+    m_streamServer->setFps(SettingsManager::instance().defaultFps());
+    m_streamServer->start();
+
     m_discovery->start();
     refreshHosts();
 }
 
 MainWindow::~MainWindow() {
+    if (m_streamServer) m_streamServer->stop();
     if (m_discovery) m_discovery->stop();
 }
 
