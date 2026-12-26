@@ -180,7 +180,8 @@ void MainWindow::refreshHosts() {
 }
 
 void MainWindow::connectToHost(const HostInfo& host) {
-    showPasswordAndConnect(host);
+    const HostInfo hostCopy = host;
+    showPasswordAndConnect(hostCopy);
 }
 
 void MainWindow::setSelectedHost(const QString& hostId) {
@@ -286,17 +287,25 @@ void MainWindow::onSettingsClicked() {
 void MainWindow::onHostListItemClicked(QListWidgetItem* item) {
     QString id = item->data(Qt::UserRole).toString();
     if (id.isEmpty()) return;
-    setSelectedHost(id);
+    HostInfo copy;
+    bool found = false;
     for (const HostInfo& h : m_hosts) {
-        if (h.id == id) { connectToHost(h); break; }
+        if (h.id == id) { copy = h; found = true; break; }
     }
+    if (!found) return;
+    setSelectedHost(copy.id);
+    connectToHost(copy);
 }
 
 void MainWindow::onThumbnailClicked(const QString& hostId) {
-    setSelectedHost(hostId);
+    HostInfo copy;
+    bool found = false;
     for (const HostInfo& h : m_hosts) {
-        if (h.id == hostId) { connectToHost(h); break; }
+        if (h.id == hostId) { copy = h; found = true; break; }
     }
+    if (!found) return;
+    setSelectedHost(copy.id);
+    connectToHost(copy);
 }
 
 void MainWindow::onHostsUpdated(const QVector<HostInfo>& hosts) {
@@ -413,11 +422,12 @@ void MainWindow::updateSelectionHighlight() {
 }
 
 void MainWindow::showPasswordAndConnect(const HostInfo& host) {
+    const HostInfo hostCopy = host;
     auto& s = SettingsManager::instance();
-    QString key = host.id.isEmpty() ? host.ip : host.id;
+    QString key = hostCopy.id.isEmpty() ? hostCopy.ip : hostCopy.id;
 
     QDialog dlg(this);
-    dlg.setWindowTitle(host.displayName());
+    dlg.setWindowTitle(hostCopy.displayName());
     auto* layout = new QVBoxLayout(&dlg);
     auto* pw = new QLineEdit(&dlg);
     pw->setEchoMode(QLineEdit::Password);
@@ -437,10 +447,11 @@ void MainWindow::showPasswordAndConnect(const HostInfo& host) {
     if (dlg.exec() != QDialog::Accepted) return;
     s.saveRememberedPassword(key, pw->text(), remember->isChecked());
 
-    openSessionWindow(host);
+    openSessionWindow(hostCopy);
 }
 
 void MainWindow::openSessionWindow(const HostInfo& host) {
     if (!m_sessionManager) return;
-    m_sessionManager->openSession(host, this);
+    const HostInfo hostCopy = host;
+    m_sessionManager->openSession(hostCopy, this);
 }
