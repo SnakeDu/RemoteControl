@@ -50,6 +50,8 @@ MainWindow::MainWindow(QWidget* parent)
     connect(m_discovery, &DiscoveryManager::hostRemoved,
             this, &MainWindow::onHostRemoved);
 
+    m_sessionManager = new SessionManager(this);
+
     m_discovery->start();
     refreshHosts();
 }
@@ -115,6 +117,7 @@ void MainWindow::buildUi() {
     m_localInfoLabel = new QLabel("Windows • auto", m_localCard);
     m_localInfoLabel->setStyleSheet("color: #666;");
     localLayout->addWidget(m_localNameLabel);
+    localLayout->addWidget(m_localInfoCellLabel());
     localLayout->addWidget(m_localInfoLabel);
     auto* localBtn = new QPushButton(LanguageManager::tr("local"), m_localCard);
     connect(localBtn, &QPushButton::clicked, this, &MainWindow::onLocalCardClicked);
@@ -132,7 +135,7 @@ void MainWindow::buildUi() {
 
     auto* rightPanel = new QWidget(m_splitter);
     auto* rightLayout = new QVBoxLayout(rightPanel);
-    rightLayout->setContentsMargins(8,  8,  8,  8);
+    rightLayout->setContentsMargins(8, 8, 8, 8);
     rightLayout->setSpacing(8);
 
     m_thumbScroll = new QScrollArea(rightPanel);
@@ -355,14 +358,13 @@ void MainWindow::rebuildHostList() {
     }
 }
 
-void MainWindow::rebuildThagrams() {
-    rebuildThumbnails();
-}
-
 void MainWindow::rebuildThumbnails() {
     if (!m_thumbLayout) return;
     while (m_thumbLayout->count() > 0) {
-        auto* w = m_thumbLayout->takeAt(0)->widget();
+        QLayoutItem* item = m_thumbLayout->takeAt(0);
+        if (!item) break;
+        QWidget* w = item->widget();
+        delete item;
         if (w) w->deleteLater();
     }
 
@@ -436,6 +438,10 @@ void MainWindow::showPasswordAndConnect(const HostInfo& host) {
     if (dlg.exec() != QDialog::Accepted) return;
     s.saveRememberedPassword(key, pw->text(), remember->isChecked());
 
-    QMessageBox::information(this, "RemoteControl",
-        QString("已連接到 %1\n模式：窗口").arg(host.displayName()));
+    openSessionWindow(host);
+}
+
+void MainWindow::openSessionWindow(const HostInfo& host) {
+    if (!m_sessionManager) return;
+    m_sessionManager->openSession(host, this);
 }
