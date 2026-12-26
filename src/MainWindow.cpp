@@ -117,7 +117,6 @@ void MainWindow::buildUi() {
     m_localInfoLabel = new QLabel("Windows • auto", m_localCard);
     m_localInfoLabel->setStyleSheet("color: #666;");
     localLayout->addWidget(m_localNameLabel);
-    localLayout->addWidget(m_localInfoCellLabel());
     localLayout->addWidget(m_localInfoLabel);
     auto* localBtn = new QPushButton(LanguageManager::tr("local"), m_localCard);
     connect(localBtn, &QPushButton::clicked, this, &MainWindow::onLocalCardClicked);
