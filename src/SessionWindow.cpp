@@ -44,10 +44,14 @@ void SessionWindow::buildUi() {
     m_videoWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     layout->addWidget(m_videoWidget, 1);
 
+    auto* videoLayout = new QVBoxLayout(m_videoWidget);
+    videoLayout->setContentsMargins(0, 0, 0, 0);
+    videoLayout->setSpacing(0);
+
     m_videoLabel = new QLabel(m_videoWidget);
     m_videoLabel->setAlignment(Qt::AlignCenter);
     m_videoLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    m_videoLabel->setGeometry(0, 0, m_videoWidget->width(), m_videoWidget->height());
+    videoLayout->addWidget(m_videoLabel, 1);
 
     m_statusLabel = new QLabel(central);
     m_statusLabel->setAlignment(Qt::AlignCenter);
@@ -66,7 +70,7 @@ void SessionWindow::buildUi() {
     connect(btnExit, &QPushButton::clicked, this, &SessionWindow::onExitClicked);
     m_menuBar->addWidget(btnExit);
 
-    m_btnWindow = new QPushButton(LanguageManager::tr("window"), m_menubar());
+    m_btnWindow = new QPushButton(LanguageManager::tr("window"), m_menuBar);
     connect(m_btnWindow, &QPushButton::clicked, this, &SessionWindow::onWindowClicked);
     m_menuBar->addWidget(m_btnWindow);
 
@@ -74,7 +78,7 @@ void SessionWindow::buildUi() {
     connect(m_btnFullscreen, &QPushButton::clicked, this, &SessionWindow::onFullscreenClicked);
     m_menuBar->addWidget(m_btnFullscreen);
 
-    auto* menuBtn = new QPushButton("...", m_menuBar);
+    auto* menuBtn = new QPushButton("⋯", m_menuBar);
     connect(menuBtn, &QPushButton::clicked, this, [this, menuBtn]() {
         auto* menu = new QMenu(this);
         menu->addAction(LanguageManager::tr("exit_connection"), this, &SessionWindow::onExitClicked);
@@ -122,17 +126,17 @@ void SessionWindow::setFullscreen(bool value) {
 }
 
 bool SessionWindow::isFullscreen() const {
-    return m_fullstream();
-}
-
-QString SessionWindow::resolution() const {
-    return m_resolution;
+    return m_fullscreen;
 }
 
 void SessionWindow::setResolution(const QString& value) {
     m_resolution = value;
     SettingsManager::instance().setDefaultResolution(value);
     applyLanguage();
+}
+
+QString SessionWindow::resolution() const {
+    return m_resolution;
 }
 
 void SessionWindow::setFps(int value) {
@@ -252,7 +256,7 @@ void SessionWindow::onFrameReceived(const QImage& frame) {
     if (!m_videoLabel || frame.isNull()) return;
     QPixmap pix = QPixmap::fromImage(frame);
     QSize target = m_videoLabel->size();
-    if (target.isValid() && !pix.isNull()) {
+    if (!pix.isNull() && !target.isEmpty()) {
         pix = pix.scaled(target, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     }
     m_videoLabel->setPixmap(pix);
