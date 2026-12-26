@@ -360,7 +360,7 @@ quint32 SessionWindow::qtKeyToVk(int qtKey) const {
     if (qtKey >= Qt::Key_F1 && qtKey <= Qt::Key_F24) {
         return static_cast<quint32>(0x70 + (qtKey - Qt::Key_F1));
     }
-    if (qtKey >= Qt::Key_0 && qtKey <= Qt 'Key_9') {
+    if (qtKey >= Qt::Key_0 && qtKey <= Qt::Key_9) {
         return static_cast<quint32>(qtKey);
     }
     if (qtKey >= Qt::Key_A && qtKey <= Qt::Key_Z) {
@@ -405,6 +405,14 @@ bool SessionWindow::eventFilter(QObject* watched, QEvent* event) {
             sendMouseAt(me->position().toPoint(), 2, btn, 0);
             return true;
         }
+        case QEvent::MouseButtonDblClick: {
+            auto* me = static_cast<QMouseEvent*>(event);
+            int btn = me->button() == Qt::LeftButton ? 0
+                    : me->button() == Qt::RightButton ? 1 : 2;
+            sendMouseAt(me->position().toPoint(), 1, btn, 0);
+            sendMouseAt(me->position().toPoint(), 2, btn, 0);
+            return true;
+        }
         case QEvent::MouseMove: {
             auto* me = static_cast<QMouseEvent*>(event);
             sendMouseAt(me->position().toPoint(), 0, m_pressedButton, 0);
@@ -425,7 +433,11 @@ bool SessionWindow::eventFilter(QObject* watched, QEvent* event) {
             if (m_inputClient) m_inputClient->sendKeyUp(qtKeyToVk(ke->key()));
             return true;
         }
-        case QEvent::DragEnter:
+        case QEvent::DragEnter: {
+            auto* de = static_cast<QDragEnterEvent*>(event);
+            if (de->mimeData()->hasUrls()) de->acceptProposedAction();
+            return true;
+        }
         case QEvent::DragMove: {
             auto* de = static_cast<QDragMoveEvent*>(event);
             if (de->mimeData()->hasUrls()) de->acceptProposedAction();
@@ -490,6 +502,5 @@ void SessionWindow::onInputConnected() {
 }
 
 void SessionWindow::onInputDisconnected() {
-    if (m_statusInfoLabel) {}
     if (m_statusLabel) m_statusLabel->setText("Input Disconnected");
 }
