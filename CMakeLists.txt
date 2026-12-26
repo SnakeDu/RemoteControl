@@ -27,6 +27,10 @@ add_executable(RemoteControl WIN32
     src/SessionWindow.cpp
     src/SessionManager.h
     src/SessionManager.cpp
+    src/StreamServer.h
+    src/StreamServer.cpp
+    src/StreamClient.h
+    src/StreamClient.cpp
 )
 
 target_include_directories(RemoteControl PRIVATE src)
