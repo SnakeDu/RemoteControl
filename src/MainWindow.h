@@ -10,6 +10,8 @@
 #include "SettingsManager.h"
 #include "SessionManager.h"
 #include "StreamServer.h"
+#include "InputServer.h"
+#include "ControlOverlay.h"
 
 class QToolBar;
 class QLineEdit;
@@ -30,6 +32,7 @@ public:
     void refreshHosts();
     void connectToHost(const HostInfo& host);
     void setSelectedHost(const QString& hostId);
+    void setBeingControlled(bool value, const QString& controllerName);
 
 public slots:
     void applyLanguage();
@@ -46,6 +49,10 @@ private slots:
     void onHostDiscovered(const HostInfo& host);
     void onHostRemoved(const QString& hostId);
     void onLocalCardClicked();
+    void onDisconnectClicked();
+    void onInputClientConnected(const QString& controllerName);
+    void onInputClientDisconnected();
+    void onControlOverlayDisconnectClicked();
 
 private:
     void buildUi();
@@ -54,6 +61,7 @@ private:
     void updateSelectionHighlight();
     void showPasswordAndConnect(const HostInfo& host);
     void openSessionWindow(const HostInfo& host);
+    void refreshBeingControlledUi();
 
     QToolBar* m_toolbar = nullptr;
     QLineEdit* m_search = nullptr;
@@ -61,6 +69,7 @@ private:
     QPushButton* m_btnRefresh = nullptr;
     QPushButton* m_btnLang = nullptr;
     QPushButton* m_btnSettings = nullptr;
+    QPushButton* m_btnDisconnect = nullptr;
 
     QSplitter* m_splitter = nullptr;
     QListWidget* m_hostList = nullptr;
@@ -76,7 +85,11 @@ private:
     DiscoveryManager* m_discovery = nullptr;
     SessionManager* m_sessionManager = nullptr;
     StreamServer* m_streamServer = nullptr;
+    InputServer* m_inputServer = nullptr;
+    ControlOverlay* m_controlOverlay = nullptr;
     QVector<HostInfo> m_hosts;
     QString m_selectedHostId;
     QString m_searchText;
+    bool m_beingControlled = false;
+    QString m_controllerName;
 };
