@@ -56,12 +56,24 @@ MainWindow::MainWindow(QWidget* parent)
     m_streamServer->setFps(SettingsManager::instance().defaultFps());
     m_streamServer->start();
 
+    m_inputServer = new InputServer(this);
+    connect(m_inputServer, &InputServer::clientConnected,
+            this, &MainWindow::onInputClientConnected);
+    connect(m_inputServer, &InputServer::clientDisconnected,
+            this, &MainWindow::onInputClientDisconnected);
+    m_inputServer->start();
+
+    m_controlOverlay = new ControlOverlay(this);
+    connect(m_controlOverlay, &ControlOverlay::disconnectClicked,
+            this, &MainWindow::onControlOverlayDisconnectClicked);
+
     m_discovery->start();
     refreshHosts();
 }
 
 MainWindow::~MainWindow() {
     if (m_streamServer) m_streamServer->stop();
+    if (m_inputServer) m_inputServer->stop();
     if (m_discovery) m_discovery->stop();
 }
 
@@ -97,13 +109,18 @@ void MainWindow::buildUi() {
     connect(m_btnSettings, &QPushButton::clicked, this, &MainWindow::onSettingsClicked);
     m_toolbar->addWidget(m_btnSettings);
 
+    m_btnDisconnect = new QPushButton(LanguageManager::tr("disconnect"), m_toolbar);
+    connect(m_btnDisconnect, &QPushButton::clicked, this, &MainWindow::onDisconnectClicked);
+    m_toolbar->addWidget(m_btnDisconnect);
+    m_btnDisconnect->setVisible(false);
+
     auto* central = new QWidget(this);
     auto* mainLayout = new QVBoxLayout(central);
     mainLayout->setContentsMargins(0, 0, 0, 0);
     setCentralWidget(central);
 
     m_splitter = new QSplitter(Qt::Horizontal, central);
-    mainLayout->addWidget(m_splitter);
+    mainLayout->addWidget(m_splitfer);
     m_splitter->setHandleWidth(6);
     m_splitter->setChildrenCollapsible(false);
 
@@ -172,10 +189,12 @@ void MainWindow::applyLanguage() {
     m_btnAdd->setText(LanguageManager::tr("add"));
     m_btnRefresh->setText(LanguageManager::tr("refresh"));
     m_btnSettings->setText(LanguageManager::tr("settings"));
+    if (m_btnDisconnect) m_btnDisconnect->setText(LanguageManager::tr("disconnect"));
     m_versionLabel->setText("RemoteControl v0.8");
 
     rebuildHostList();
     rebuildThumbnails();
+    refreshBeingControlledUi();
 }
 
 void MainWindow::refreshHosts() {
@@ -185,6 +204,7 @@ void MainWindow::refreshHosts() {
 }
 
 void MainWindow::connectToHost(const HostInfo& host) {
+    if (m_beingControlled) return;
     const HostInfo hostCopy = host;
     showPasswordAndConnect(hostCopy);
 }
@@ -194,6 +214,32 @@ void MainWindow::setSelectedHost(const QString& hostId) {
     updateSelectionHighlight();
 }
 
+void MainWindow::setBeingControlled(bool value, const QString& controllerName) {
+    m_beingControlled = value;
+    m_controllerName = value ? controllerName : QString();
+    if (m_controlOverlay) {
+        if (value) {
+            m_controlOverlay->showForController(m_controllerName, 10000);
+        } else {
+            m_controlOverlay->hideOverlay();
+        }
+    }
+    refreshBeingControlledUi();
+}
+
+void MainWindow::refreshBeingControlledUi() {
+    const bool locked = m_beingControlled;
+    if (m_btnDisconnect) m_btnDisconnect->setVisible(locked);
+    if (m_search) m_search->setEnabled(!locked);
+    if (m_btnAdd) m_btnAdd->setEnabled(!locked);
+    if (m_btnRefresh) m_btnRefresh->setEnabled(!locked);
+    if (m_btnLang) m_btnLang->setEnabled(!locked);
+    if (m_btnSettings) m_btnSettings->setEnabled(!locked);
+    if (m_hostList) m_hostList->setEnabled(!locked);
+    rebuildHostList();
+    rebuildThumbnails();
+}
+
 void MainWindow::onSearchChanged(const QString& text) {
     m_searchText = text;
     rebuildHostList();
@@ -201,6 +247,7 @@ void MainWindow::onSearchChanged(const QString& text) {
 }
 
 void MainWindow::onAddClicked() {
+    if (m_beingControlled) return;
     bool ok = false;
     QString ip = QInputDialog::getText(this, LanguageManager::tr("add"),
                                        "IP:", QLineEdit::Normal, "", &ok);
@@ -210,6 +257,7 @@ void MainWindow::onAddClicked() {
 }
 
 void MainWindow::onRefreshClicked() {
+    if (m_beingControlled) return;
     refreshHosts();
 }
 
@@ -222,6 +270,7 @@ void MainWindow::onLanguageClicked() {
 }
 
 void MainWindow::onSettingsClicked() {
+    if (m_beingControlled) return;
     auto& s = SettingsManager::instance();
     QDialog dlg(this);
     dlg.setWindowTitle(LanguageManager::tr("settings"));
@@ -290,6 +339,7 @@ void MainWindow::onSettingsClicked() {
 }
 
 void MainWindow::onHostListItemClicked(QListWidgetItem* item) {
+    if (m_beingControlled) return;
     QString id = item->data(Qt::UserRole).toString();
     if (id.isEmpty()) return;
     HostInfo copy;
@@ -303,6 +353,7 @@ void MainWindow::onHostListItemClicked(QListWidgetItem* item) {
 }
 
 void MainWindow::onThumbnailClicked(const QString& hostId) {
+    if (m_beingControlled) return;
     HostInfo copy;
     bool found = false;
     for (const HostInfo& h : m_hosts) {
@@ -344,6 +395,29 @@ void MainWindow::onLocalCardClicked() {
     QMessageBox::information(this, LanguageManager::tr("local"),
         QString("%1\n%2 • %3 • %4").arg(local.displayName())
             .arg(local.ip).arg(local.os).arg(local.encoder));
+}
+
+void MainWindow::onDisconnectClicked() {
+    if (m_inputServer) m_inputServer->disconnectClients();
+    if (m_streamServer) {
+        m_streamServer->stop();
+        m_streamServer->start();
+    }
+    setBeingControlled(false);
+}
+
+void MainWindow::onInputClientConnected(const QString& controllerName) {
+    setBeingControlled(true, controllerName);
+}
+
+void MainWindow::onInputClientDisconnected() {
+    if (m_inputServer && m_inputServer->clientCount() == 0) {
+        setBeingControlled(false);
+    }
+}
+
+void MainWindow::onControlOverlayDisconnectClicked() {
+    onDisconnectClicked();
 }
 
 void MainWindow::rebuildHostList() {
@@ -391,6 +465,7 @@ void MainWindow::rebuildThumbnails() {
             QString("%1\n%2\n%3 • 16:9").arg(h.displayName())
                 .arg(h.ip).arg(h.encoder), m_thumbContainer);
         btn->setMinimumHeight(180);
+        btn->setEnabled(!m_beingControlled);
         btn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         if (h.id == m_selectedHostId) {
             btn->setStyleSheet(
@@ -427,6 +502,7 @@ void MainWindow::updateSelectionHighlight() {
 }
 
 void MainWindow::showPasswordAndConnect(const HostInfo& host) {
+    if (m_beingControlled) return;
     const HostInfo hostCopy = host;
     auto& s = SettingsManager::instance();
     QString key = hostCopy.id.isEmpty() ? hostCopy.ip : hostCopy.id;
@@ -456,7 +532,7 @@ void MainWindow::showPasswordAndConnect(const HostInfo& host) {
 }
 
 void MainWindow::openSessionWindow(const HostInfo& host) {
-    if (!m_sessionManager) return;
+    if (m_beingControlled || !m_sessionManager) return;
     const HostInfo hostCopy = host;
     m_sessionManager->openSession(hostCopy, this);
 }
