@@ -9,6 +9,7 @@
 #include "LanguageManager.h"
 #include "SettingsManager.h"
 #include "SessionManager.h"
+#include "StreamServer.h"
 
 class QToolBar;
 class QLineEdit;
@@ -74,6 +75,7 @@ private:
 
     DiscoveryManager* m_discovery = nullptr;
     SessionManager* m_sessionManager = nullptr;
+    StreamServer* m_streamServer = nullptr;
     QVector<HostInfo> m_hosts;
     QString m_selectedHostId;
     QString m_searchText;
