@@ -5,6 +5,7 @@
 #include "HostInfo.h"
 #include "LanguageManager.h"
 #include "SettingsManager.h"
+#include "StreamClient.h"
 
 class QToolBar;
 class QPushButton;
@@ -46,8 +47,15 @@ private slots:
     void onClipboardClicked();
     void onAudioClicked();
 
+    void onFrameReceived(const QImage& frame);
+    void onStreamConnected();
+    void onStreamDisconnected();
+    void onStreamError(const QString& message);
+
 private:
     void buildUi();
+    void startStream();
+    void stopStream();
 
     HostInfo m_host;
     bool m_fullscreen = false;
@@ -56,6 +64,8 @@ private:
     int m_fps = 30;
     QString m_quality;
 
+    StreamClient* m_client = nullptr;
+    QLabel* m_videoLabel = nullptr;
     QWidget* m_videoWidget = nullptr;
     QToolBar* m_menuBar = nullptr;
     QLabel* m_statusLabel = nullptr;
