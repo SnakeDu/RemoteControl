@@ -9,6 +9,8 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QDateTime>
+#include <QFile>
+#include <QSet>
 #include <QDebug>
 
 #ifdef Q_OS_WIN
@@ -40,6 +42,35 @@ inline double readY(const QJsonObject& obj)
 }
 
 #ifdef Q_OS_WIN
+
+QSet<quint32> g_pressedKeys;
+
+inline QString debugLogPath()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::TemporaryLocation)
+           + QStringLiteral("/RemoteControl-input.log");
+}
+
+inline void appendLog(const QString& line)
+{
+    static QFile* s_file = nullptr;
+    if (!s_file) {
+        s_file = new QFile(debugLogPath());
+        if (!s_file->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            s_file->deleteLater();
+            s_file = nullptr;
+            return;
+        }
+    }
+    if (s_file->isOpen()) {
+        s_file->write(QDateTime::currentDateTime().toString(
+                          QStringLiteral("HH:mm:ss.zzz")).toUtf8());
+        s_file->write("  ");
+        s_file->write(line.toUtf8());
+        s_file->write("\n");
+        s_file->flush();
+    }
+}
 
 inline long toAbs(double norm)
 {
@@ -90,14 +121,34 @@ void injectMouseWheel(double nx, double ny, int delta)
     SendInput(1, &in, sizeof(INPUT));
 }
 
-void injectKey(int vk, bool up)
+void injectKey(quint32 vk, bool up)
 {
     INPUT in = {};
     in.type = INPUT_KEYBOARD;
-    in.ki.wVk = static_cast<WORD>(vk & 0xFFFF);
+    in.ki.wVk = static_cast<WORD>(vk);
     in.ki.wScan = 0;
     in.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0;
     SendInput(1, &in, sizeof(INPUT));
+}
+
+void releaseAllKeys(const QString& reason)
+{
+    if (g_pressedKeys.isEmpty()) {
+        appendLog(QStringLiteral("allup (%1) nothing pressed").arg(reason));
+        return;
+    }
+    appendLog(QStringLiteral("allup (%1) releasing %2 key(s): %3")
+                  .arg(reason)
+                  .arg(g_pressedKeys.size())
+                  .arg(QString::number(g_pressedKeys.size())));
+
+    const QSet<quint32> copy = g_pressedKeys;
+    g_pressedKeys.clear();
+
+    for (quint32 vk : copy) {
+        injectKey(vk, true);
+    }
+    appendLog(QStringLiteral("allup done"));
 }
 
 #endif // Q_OS_WIN
@@ -175,6 +226,13 @@ bool InputServer::start()
             this, &InputServer::onNewConnection, Qt::QueuedConnection);
 
     m_running = true;
+
+#ifdef Q_OS_WIN
+    g_pressedKeys.clear();
+    appendLog(QStringLiteral("=== InputServer started, port %1 ===").arg(PORT));
+    appendLog(QStringLiteral("log path: %1").arg(debugLogPath()));
+#endif
+
     emit logMessage(QStringLiteral("[Input] listening on port %1").arg(PORT));
     return true;
 }
@@ -194,6 +252,10 @@ void InputServer::stop()
     }
     m_clients.clear();
     m_running = false;
+
+#ifdef Q_OS_WIN
+    releaseAllKeys(QStringLiteral("stop"));
+#endif
 }
 
 void InputServer::disconnectClients()
@@ -205,6 +267,10 @@ void InputServer::disconnectClients()
         s->disconnectFromHost();
     }
     m_clients.clear();
+
+#ifdef Q_OS_WIN
+    releaseAllKeys(QStringLiteral("disconnectClients"));
+#endif
 }
 
 bool InputServer::isRunning() const
@@ -269,6 +335,11 @@ void InputServer::onNewConnection()
         connect(socket, &QTcpSocket::disconnected,
                 this, &InputServer::onSocketDisconnected, Qt::QueuedConnection);
 
+#ifdef Q_OS_WIN
+        g_pressedKeys.clear();
+        appendLog(QStringLiteral("new connection: %1 (state cleared)").arg(st.name));
+#endif
+
         emit clientConnected(st.name);
         emit logMessage(QStringLiteral("[Input] client connected: %1").arg(st.name));
     }
@@ -286,6 +357,11 @@ void InputServer::onSocketDisconnected()
 
     m_clients.remove(socket);
     socket->deleteLater();
+
+#ifdef Q_OS_WIN
+    appendLog(QStringLiteral("client disconnected: %1").arg(name));
+    releaseAllKeys(QStringLiteral("disconnect"));
+#endif
 
     emit clientDisconnected(name);
     emit logMessage(QStringLiteral("[Input] client disconnected: %1").arg(name));
@@ -405,6 +481,14 @@ void InputServer::dispatch(QTcpSocket* socket, const QJsonObject& obj)
         handleKeyUp(obj);
     } else if (type == QLatin1String("file_drop")) {
         handleFileDrop(obj);
+    } else if (type == QLatin1String("allup")) {
+#ifdef Q_OS_WIN
+        releaseAllKeys(QStringLiteral("client request"));
+#endif
+    } else {
+#ifdef Q_OS_WIN
+        appendLog(QStringLiteral("unknown type: %1").arg(type));
+#endif
     }
 }
 
@@ -417,6 +501,13 @@ void InputServer::handleHello(QTcpSocket* socket, const QJsonObject& obj)
             it->name = name;
         }
     }
+
+#ifdef Q_OS_WIN
+    g_pressedKeys.clear();
+    appendLog(QStringLiteral("hello from %1 / %2")
+                  .arg(it != m_clients.end() ? it->name : QStringLiteral("?"),
+                       obj.value(QLatin1String("name")).toString()));
+#endif
 
     QJsonObject reply;
     reply.insert(QLatin1String("type"), QStringLiteral("hello_ok"));
@@ -470,8 +561,37 @@ void InputServer::handleMouseWheel(const QJsonObject& obj)
 void InputServer::handleKeyDown(const QJsonObject& obj)
 {
 #ifdef Q_OS_WIN
-    const int vk = obj.value(QLatin1String("vk")).toInt(0);
-    if (vk <= 0) return;
+    const int vkRaw = obj.value(QLatin1String("vk")).toInt(-1);
+
+    if (vkRaw < 0) {
+        appendLog(QStringLiteral("key_down INVALID: missing/invalid 'vk', obj=%1")
+                      .arg(QString::fromUtf8(
+                          QJsonDocument(obj).toJson(QJsonDocument::Compact))));
+        return;
+    }
+
+    if (vkRaw <= 0 || vkRaw > 0xFF) {
+        appendLog(QStringLiteral("key_down OUT OF RANGE: vk=%1 (0x%2) -> ignored")
+                      .arg(vkRaw)
+                      .arg(vkRaw, 0, 16));
+        return;
+    }
+
+    const quint32 vk = static_cast<quint32>(vkRaw);
+
+    if (g_pressedKeys.contains(vk)) {
+        appendLog(QStringLiteral("key_down DUP ignored: vk=%1 (0x%2)")
+                      .arg(vk)
+                      .arg(vk, 0, 16));
+        return;
+    }
+
+    g_pressedKeys.insert(vk);
+    appendLog(QStringLiteral("key_down  vk=%1 (0x%2)  pressed_now=%3")
+                  .arg(vk)
+                  .arg(vk, 0, 16)
+                  .arg(g_pressedKeys.size()));
+
     injectKey(vk, false);
 #else
     Q_UNUSED(obj);
@@ -481,8 +601,30 @@ void InputServer::handleKeyDown(const QJsonObject& obj)
 void InputServer::handleKeyUp(const QJsonObject& obj)
 {
 #ifdef Q_OS_WIN
-    const int vk = obj.value(QLatin1String("vk")).toInt(0);
-    if (vk <= 0) return;
+    const int vkRaw = obj.value(QLatin1String("vk")).toInt(-1);
+
+    if (vkRaw < 0) {
+        appendLog(QStringLiteral("key_up INVALID: missing/invalid 'vk', obj=%1")
+                      .arg(QString::fromUtf8(
+                          QJsonDocument(obj).toJson(QJsonDocument::Compact))));
+        return;
+    }
+
+    if (vkRaw <= 0 || vkRaw > 0xFF) {
+        appendLog(QStringLiteral("key_up OUT OF RANGE: vk=%1 (0x%2) -> ignored")
+                      .arg(vkRaw)
+                      .arg(vkRaw, 0, 16));
+        return;
+    }
+
+    const quint32 vk = static_cast<quint32>(vkRaw);
+
+    g_pressedKeys.remove(vk);
+    appendLog(QStringLiteral("key_up    vk=%1 (0x%2)  pressed_now=%3")
+                  .arg(vk)
+                  .arg(vk, 0, 16)
+                  .arg(g_pressedKeys.size()));
+
     injectKey(vk, true);
 #else
     Q_UNUSED(obj);
