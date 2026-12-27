@@ -73,6 +73,8 @@ private:
     void startInput();
     void stopInput();
     void updateFloatBar();
+    void refreshStatusText();
+    QPoint mapToVideo(const QPoint& pos) const;
     quint32 qtKeyToVk(int qtKey) const;
     void sendMouseAt(const QPoint& pos, int type, int button, int wheelDelta);
 
