@@ -30,6 +30,203 @@
 
 namespace {
 
+// ---------- Windows Virtual-Key 碼 ----------
+enum Vk : quint32 {
+    VK_BACK       = 0x08,
+    VK_TAB        = 0x09,
+    VK_RETURN     = 0x0D,
+    VK_SHIFT      = 0x10,
+    VK_CONTROL    = 0x11,
+    VK_MENU       = 0x12,
+    VK_PAUSE      = 0x13,
+    VK_CAPITAL    = 0x14,
+    VK_ESCAPE     = 0x1B,
+    VK_SPACE      = 0x20,
+
+    VK_0          = 0x30,
+    VK_1          = 0x31,
+    VK_2          = 0x32,
+    VK_3          = 0x33,
+    VK_4          = 0x34,
+    VK_5          = 0x35,
+    VK_6          = 0x36,
+    VK_7          = 0x37,
+    VK_8          = 0x38,
+    VK_9          = 0x39,
+
+    VK_PRIOR      = 0x21,
+    VK_NEXT       = 0x22,
+    VK_END        = 0x23,
+    VK_HOME       = 0x24,
+    VK_LEFT       = 0x25,
+    VK_UP         = 0x26,
+    VK_RIGHT      = 0x27,
+    VK_DOWN       = 0x28,
+    VK_SNAPSHOT   = 0x2C,
+    VK_INSERT     = 0x2D,
+    VK_DELETE     = 0x2E,
+
+    VK_LWIN       = 0x5B,
+
+    VK_F1         = 0x70,
+
+    VK_NUMLOCK    = 0x90,
+    VK_SCROLL     = 0x91,
+
+    VK_OEM_1      = 0xBA,
+    VK_OEM_PLUS   = 0xBB,
+    VK_OEM_COMMA  = 0xBC,
+    VK_OEM_MINUS  = 0xBD,
+    VK_OEM_PERIOD = 0xBE,
+    VK_OEM_2      = 0xBF,
+    VK_OEM_3      = 0xC0,
+    VK_OEM_4      = 0xDB,
+    VK_OEM_5      = 0xDC,
+    VK_OEM_6      = 0xDD,
+    VK_OEM_7      = 0xDE
+};
+
+struct QtKeyMapping {
+    quint32 vk = 0;
+    bool    shift = false;
+};
+
+// Qt 鍵碼 -> Windows VK（含標點 / 符號 / OEM 鍵 / Shift 修正）
+bool mapQtKey(int qtKey, QtKeyMapping& out)
+{
+    out.vk = 0;
+    out.shift = false;
+
+    // ---- 符號 / 標點（US 鍵盤配置）----
+    switch (qtKey) {
+        case Qt::Key_Exclam:       out.vk = VK_1;         out.shift = true;  return true; // !
+        case Qt::Key_QuoteDbl:     out.vk = VK_OEM_7;     out.shift = true;  return true; // "
+        case Qt::Key_NumberSign:   out.vk = VK_3;         out.shift = true;  return true; // #
+        case Qt::Key_Dollar:       out.vk = VK_4;         out.shift = true;  return true; // $
+        case Qt::Key_Percent:      out.vk = VK_5;         out.shift = true;  return true; // %
+        case Qt::Key_Ampersand:    out.vk = VK_7;         out.shift = true;  return true; // &
+        case Qt::Key_Apostrophe:   out.vk = VK_OEM_7;                             return true; // '
+        case Qt::Key_ParenLeft:    out.vk = VK_9;         out.shift = true;  return true; // (
+        case Qt::Key_ParenRight:   out.vk = VK_0;         out.shift = true;  return true; // )
+        case Qt::Key_Asterisk:     out.vk = VK_8;         out.shift = true;  return true; // *
+        case Qt::Key_Plus:         out.vk = VK_OEM_PLUS;  out.shift = true;  return true; // +
+        case Qt::Key_Comma:        out.vk = VK_OEM_COMMA;                          return true; // ,
+        case Qt::Key_Minus:        out.vk = VK_OEM_MINUS;                          return true; // -
+        case Qt::Key_Period:       out.vk = VK_OEM_PERIOD;                         return true; // .
+        case Qt::Key_Slash:        out.vk = VK_OEM_2;                              return true; // /
+        case Qt::Key_Colon:        out.vk = VK_OEM_1;      out.shift = true;  return true; // :
+        case Qt::Key_Semicolon:    out.vk = VK_OEM_1;                              return true; // ;
+        case Qt::Key_Less:         out.vk = VK_OEM_COMMA;  out.shift = true;  return true; // <
+        case Qt::Key_Equal:        out.vk = VK_OEM_PLUS;                           return true; // =
+        case Qt::Key_Greater:      out.vk = VK_OEM_PERIOD; out.shift = true;  return true; // >
+        case Qt::Key_Question:     out.vk = VK_OEM_2;      out.shift = true;  return true; // ?
+        case Qt::Key_At:           out.vk = VK_2;          out.shift = true;  return true; // @
+        case Qt::Key_BracketLeft:  out.vk = VK_OEM_4;                              return true; // [
+        case Qt::Key_Backslash:    out.vk = VK_OEM_5;                              return true; // backslash
+        case Qt::Key_BracketRight: out.vk = VK_OEM_6;                              return true; // ]
+        case Qt::Key_AsciiCircum:  out.vk = VK_OEM_5;      out.shift = true;  return true; // ^
+        case Qt::Key_Underscore:   out.vk = VK_OEM_MINUS;  out.shift = true;  return true; // _
+        case Qt::Key_QuoteLeft:    out.vk = VK_OEM_3;                              return true; // `
+        case Qt::Key_BraceLeft:    out.vk = VK_OEM_4;      out.shift = true;  return true; // {
+        case Qt::Key_Bar:          out.vk = VK_OEM_5;      out.shift = true;  return true; // |
+        case Qt::Key_BraceRight:   out.vk = VK_OEM_6;      out.shift = true;  return true; // }
+        case Qt::Key_AsciiTilde:   out.vk = VK_OEM_3;      out.shift = true;  return true; // ~
+        default: break;
+    }
+
+    // ---- 特殊鍵 / 修飾鍵 ----
+    switch (qtKey) {
+        case Qt::Key_Escape:     out.vk = VK_ESCAPE;   return true;
+        case Qt::Key_Tab:        out.vk = VK_TAB;      return true;
+        case Qt::Key_Backtab:    out.vk = VK_TAB;      out.shift = true; return true;
+        case Qt::Key_Backspace:  out.vk = VK_BACK;     return true;
+        case Qt::Key_Return:
+        case Qt::Key_Enter:      out.vk = VK_RETURN;   return true;
+        case Qt::Key_Insert:     out.vk = VK_INSERT;   return true;
+        case Qt::Key_Delete:     out.vk = VK_DELETE;   return true;
+        case Qt::Key_Pause:      out.vk = VK_PAUSE;    return true;
+        case Qt::Key_Print:      out.vk = VK_SNAPSHOT; return true;
+        case Qt::Key_Home:       out.vk = VK_HOME;     return true;
+        case Qt::Key_End:        out.vk = VK_END;      return true;
+        case Qt::Key_Left:       out.vk = VK_LEFT;     return true;
+        case Qt::Key_Up:         out.vk = VK_UP;       return true;
+        case Qt::Key_Right:      out.vk = VK_RIGHT;    return true;
+        case Qt::Key_Down:       out.vk = VK_DOWN;     return true;
+        case Qt::Key_PageUp:     out.vk = VK_PRIOR;    return true;
+        case Qt::Key_PageDown:   out.vk = VK_NEXT;     return true;
+        case Qt::Key_Space:      out.vk = VK_SPACE;    return true;
+
+        case Qt::Key_Shift:      out.vk = VK_SHIFT;    return true;
+        case Qt::Key_Control:    out.vk = VK_CONTROL;  return true;
+        case Qt::Key_Alt:        out.vk = VK_MENU;     return true;
+        case Qt::Key_Meta:       out.vk = VK_LWIN;     return true;
+        case Qt::Key_CapsLock:   out.vk = VK_CAPITAL;  return true;
+        case Qt::Key_NumLock:    out.vk = VK_NUMLOCK;  return true;
+        case Qt::Key_ScrollLock: out.vk = VK_SCROLL;   return true;
+        default: break;
+    }
+
+    // ---- 字母（Qt 值剛好等於 VK）----
+    if (qtKey >= Qt::Key_A && qtKey <= Qt::Key_Z) {
+        out.vk = static_cast<quint32>(qtKey);
+        return true;
+    }
+
+    // ---- 數字（Qt 值剛好等於 VK）----
+    if (qtKey >= Qt::Key_0 && qtKey <= Qt::Key_9) {
+        out.vk = static_cast<quint32>(qtKey);
+        return true;
+    }
+
+    // ---- F1 ~ F24 ----
+    if (qtKey >= Qt::Key_F1 && qtKey <= Qt::Key_F24) {
+        out.vk = static_cast<quint32>(VK_F1)
+               + static_cast<quint32>(qtKey - Qt::Key_F1);
+        return true;
+    }
+
+    out.vk = 0;
+    return false;
+}
+
+bool g_skipKeyRelease = false;
+
+void sendKeyPress(InputClient* client, int qtKey)
+{
+    if (!client || !client->isConnected()) return;
+
+    QtKeyMapping m{};
+    if (!mapQtKey(qtKey, m) || m.vk == 0) return;
+
+    if (m.shift) {
+        client->sendKeyDown(static_cast<int>(VK_SHIFT));
+        client->sendKeyDown(static_cast<int>(m.vk));
+        client->sendKeyUp(static_cast<int>(m.vk));
+        client->sendKeyUp(static_cast<int>(VK_SHIFT));
+        g_skipKeyRelease = true;
+        return;
+    }
+
+    g_skipKeyRelease = false;
+    client->sendKeyDown(static_cast<int>(m.vk));
+}
+
+void sendKeyRelease(InputClient* client, int qtKey)
+{
+    if (!client || !client->isConnected()) return;
+
+    QtKeyMapping m{};
+    if (!mapQtKey(qtKey, m) || m.vk == 0) return;
+
+    if (g_skipKeyRelease) {
+        g_skipKeyRelease = false;
+        return;
+    }
+    if (m.shift) return;
+
+    client->sendKeyUp(static_cast<int>(m.vk));
+}
+
 QString buildStatusText(const QString& stream, const QString& input)
 {
     auto mark = [](const QString& v) {
@@ -420,41 +617,9 @@ void SessionWindow::updateFloatBar()
 
 quint32 SessionWindow::qtKeyToVk(int qtKey) const
 {
-    switch (qtKey) {
-        case Qt::Key_Escape: return 0x1B;
-        case Qt::Key_Tab: return 0x09;
-        case Qt::Key_Backspace: return 0x08;
-        case Qt::Key_Return:
-        case Qt::Key_Enter: return 0x0D;
-        case Qt::Key_Shift: return 0x10;
-        case Qt::Key_Control: return 0x11;
-        case Qt::Key_Alt: return 0x12;
-        case Qt::Key_Pause: return 0x13;
-        case Qt::Key_CapsLock: return 0x14;
-        case Qt::Key_PageUp: return 0x21;
-        case Qt::Key_PageDown: return 0x22;
-        case Qt::Key_End: return 0x23;
-        case Qt::Key_Home: return 0x24;
-        case Qt::Key_Left: return 0x25;
-        case Qt::Key_Up: return 0x26;
-        case Qt::Key_Right: return 0x27;
-        case Qt::Key_Down: return 0x28;
-        case Qt::Key_Insert: return 0x2D;
-        case Qt::Key_Delete: return 0x2E;
-        case Qt::Key_Space: return 0x20;
-        case Qt::Key_Meta: return 0x5B;
-        case Qt::Key_NumLock: return 0x90;
-        case Qt::Key_ScrollLock: return 0x91;
-        default: break;
-    }
-    if (qtKey >= Qt::Key_F1 && qtKey <= Qt::Key_F24) {
-        return static_cast<quint32>(0x70 + (qtKey - Qt::Key_F1));
-    }
-    if (qtKey >= Qt::Key_0 && qtKey <= Qt::Key_9) {
-        return static_cast<quint32>(qtKey);
-    }
-    if (qtKey >= Qt::Key_A && qtKey <= Qt::Key_Z) {
-        return static_cast<quint32>(qtKey);
+    QtKeyMapping m{};
+    if (mapQtKey(qtKey, m) && m.vk != 0) {
+        return m.vk;
     }
     return static_cast<quint32>(qtKey);
 }
@@ -559,16 +724,12 @@ bool SessionWindow::eventFilter(QObject* watched, QEvent* event)
         }
         case QEvent::KeyPress: {
             auto* ke = static_cast<QKeyEvent*>(event);
-            if (m_inputClient && m_inputClient->isConnected()) {
-                m_inputClient->sendKeyDown(static_cast<int>(qtKeyToVk(ke->key())));
-            }
+            sendKeyPress(m_inputClient, ke->key());
             return true;
         }
         case QEvent::KeyRelease: {
             auto* ke = static_cast<QKeyEvent*>(event);
-            if (m_inputClient && m_inputClient->isConnected()) {
-                m_inputClient->sendKeyUp(static_cast<int>(qtKeyToVk(ke->key())));
-            }
+            sendKeyRelease(m_inputClient, ke->key());
             return true;
         }
         case QEvent::DragEnter: {
@@ -604,17 +765,13 @@ bool SessionWindow::eventFilter(QObject* watched, QEvent* event)
 
 void SessionWindow::keyPressEvent(QKeyEvent* event)
 {
-    if (m_inputClient && m_inputClient->isConnected()) {
-        m_inputClient->sendKeyDown(static_cast<int>(qtKeyToVk(event->key())));
-    }
+    sendKeyPress(m_inputClient, event->key());
     event->accept();
 }
 
 void SessionWindow::keyReleaseEvent(QKeyEvent* event)
 {
-    if (m_inputClient && m_inputClient->isConnected()) {
-        m_inputClient->sendKeyUp(static_cast<int>(qtKeyToVk(event->key())));
-    }
+    sendKeyRelease(m_inputClient, event->key());
     event->accept();
 }
 
