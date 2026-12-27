@@ -13,6 +13,7 @@
 #include <QStringList>
 #include <QPoint>
 #include <QPixmap>
+#include <QImage>
 #include <QEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -40,17 +41,16 @@ QString buildStatusText(const QString& stream, const QString& input)
         .arg(mark(stream), mark(input));
 }
 
-QRect displayedRect(const QLabel* label, const QPixmap& pm)
+QRect displayedRect(const QLabel* label, int pmW, int pmH)
 {
     const QSize ls = label ? label->size() : QSize();
-    const QSize ps = pm.size();
-    if (ls.isEmpty() || ps.isEmpty()) {
+    if (ls.isEmpty() || pmW <= 0 || pmH <= 0) {
         return QRect(0, 0, ls.width(), ls.height());
     }
-    const double sc = qMin(double(ls.width()) / ps.width(),
-                           double(ls.height()) / ps.height());
-    const int w = qMax(1, int(ps.width() * sc));
-    const int h = qMax(1, int(ps.height() * sc));
+    const double sc = qMin(double(ls.width()) / double(pmW),
+                           double(ls.height()) / double(pmH));
+    const int w = qMax(1, int(pmW * sc));
+    const int h = qMax(1, int(pmH * sc));
     const int x = (ls.width() - w) / 2;
     const int y = (ls.height() - h) / 2;
     return QRect(x, y, w, h);
@@ -185,6 +185,8 @@ void SessionWindow::buildUi()
     setProperty("inputState", QString());
     setProperty("lastMoveMs", qint64(0));
     setProperty("skipNextRelease", false);
+    setProperty("lastPmW", 0);
+    setProperty("lastPmH", 0);
 
     refreshStatusText();
 }
@@ -459,10 +461,11 @@ quint32 SessionWindow::qtKeyToVk(int qtKey) const
 
 QPoint SessionWindow::mapToVideo(const QPoint& pos) const
 {
-    if (!m_videoLabel) return pos;
+    if (!m_videoLabel) return QPoint(0, 0);
 
-    const QPixmap pm = property("lastPixmap").toPixmap();
-    const QRect r = displayedRect(m_videoLabel, pm);
+    const int pmW = property("lastPmW").toInt();
+    const int pmH = property("lastPmH").toInt();
+    const QRect r = displayedRect(m_videoLabel, pmW, pmH);
     if (r.width() <= 0 || r.height() <= 0) {
         return QPoint(0, 0);
     }
@@ -474,7 +477,7 @@ QPoint SessionWindow::mapToVideo(const QPoint& pos) const
     if (ny < 0.0) ny = 0.0;
     if (ny > 1.0) ny = 1.0;
 
-    return QPoint(qRound(nx * 10000), qRound(ny * 10000));
+    return QPoint(qRound(nx * 10000.0), qRound(ny * 10000.0));
 }
 
 void SessionWindow::sendMouseAt(const QPoint& pos, int type, int button, int wheelDelta)
@@ -624,7 +627,10 @@ void SessionWindow::onFrameReceived(const QImage& frame)
     if (!pix.isNull() && !target.isEmpty()) {
         pix = pix.scaled(target, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     }
-    setProperty("lastPixmap", pix);
+
+    setProperty("lastPmW", pix.width());
+    setProperty("lastPmH", pix.height());
+
     m_videoLabel->setPixmap(pix);
     updateFloatBar();
 }
