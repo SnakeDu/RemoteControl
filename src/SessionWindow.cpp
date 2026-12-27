@@ -1,4 +1,5 @@
 #include "SessionWindow.h"
+#include "InputClient.h"
 
 #include <QToolBar>
 #include <QPushButton>
@@ -24,10 +25,43 @@
 #include <QFileInfo>
 #include <QUrl>
 #include <QSysInfo>
+#include <QDateTime>
+
+namespace {
+
+QString buildStatusText(const QString& stream, const QString& input)
+{
+    auto mark = [](const QString& v) {
+        if (v == QLatin1String("connected")) return QString::fromUtf8("OK");
+        if (v == QLatin1String("disconnected")) return QString::fromUtf8("X");
+        return QString::fromUtf8("--");
+    };
+    return QString::fromUtf8("Stream: %1   Input: %2")
+        .arg(mark(stream), mark(input));
+}
+
+QRect displayedRect(const QLabel* label, const QPixmap& pm)
+{
+    const QSize ls = label ? label->size() : QSize();
+    const QSize ps = pm.size();
+    if (ls.isEmpty() || ps.isEmpty()) {
+        return QRect(0, 0, ls.width(), ls.height());
+    }
+    const double sc = qMin(double(ls.width()) / ps.width(),
+                           double(ls.height()) / ps.height());
+    const int w = qMax(1, int(ps.width() * sc));
+    const int h = qMax(1, int(ps.height() * sc));
+    const int x = (ls.width() - w) / 2;
+    const int y = (ls.height() - h) / 2;
+    return QRect(x, y, w, h);
+}
+
+} // namespace
 
 SessionWindow::SessionWindow(const HostInfo& host, QWidget* parent)
     : QMainWindow(parent)
-    , m_host(host) {
+    , m_host(host)
+{
     m_resolution = SettingsManager::instance().defaultResolution();
     m_fps = SettingsManager::instance().defaultFps();
     m_quality = SettingsManager::instance().defaultQuality();
@@ -43,12 +77,14 @@ SessionWindow::SessionWindow(const HostInfo& host, QWidget* parent)
     startInput();
 }
 
-SessionWindow::~SessionWindow() {
+SessionWindow::~SessionWindow()
+{
     stopStream();
     stopInput();
 }
 
-void SessionWindow::buildUi() {
+void SessionWindow::buildUi()
+{
     auto* central = new QWidget(this);
     auto* layout = new QVBoxLayout(central);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -58,7 +94,7 @@ void SessionWindow::buildUi() {
     m_videoWidget = new QWidget(central);
     m_videoWidget->setStyleSheet("background: black;");
     m_videoWidget->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    m_videoWidget->setAcceptDrops(true);
+    m_videoWidget->setMouseTracking(true);
     layout->addWidget(m_videoWidget, 1);
 
     auto* videoLayout = new QVBoxLayout(m_videoWidget);
@@ -69,6 +105,7 @@ void SessionWindow::buildUi() {
     m_videoLabel->setAlignment(Qt::AlignCenter);
     m_videoLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     m_videoLabel->setFocusPolicy(Qt::StrongFocus);
+    m_videoLabel->setMouseTracking(true);
     m_videoLabel->setAcceptDrops(true);
     videoLayout->addWidget(m_videoLabel, 1);
 
@@ -85,10 +122,12 @@ void SessionWindow::buildUi() {
     floatLayout->setSpacing(4);
 
     m_floatDisconnect = new QPushButton(LanguageManager::tr("disconnect"), m_floatBar);
+    m_floatDisconnect->setFocusPolicy(Qt::NoFocus);
     connect(m_floatDisconnect, &QPushButton::clicked, this, &SessionWindow::onExitClicked);
     floatLayout->addWidget(m_floatDisconnect);
 
     m_floatWindow = new QPushButton(LanguageManager::tr("window"), m_floatBar);
+    m_floatWindow->setFocusPolicy(Qt::NoFocus);
     connect(m_floatWindow, &QPushButton::clicked, this, &SessionWindow::onWindowClicked);
     floatLayout->addWidget(m_floatWindow);
     m_floatBar->hide();
@@ -107,18 +146,22 @@ void SessionWindow::buildUi() {
     m_menuBar->setFloatable(false);
 
     auto* btnExit = new QPushButton(LanguageManager::tr("exit_connection"), m_menuBar);
+    btnExit->setFocusPolicy(Qt::NoFocus);
     connect(btnExit, &QPushButton::clicked, this, &SessionWindow::onExitClicked);
     m_menuBar->addWidget(btnExit);
 
     m_btnWindow = new QPushButton(LanguageManager::tr("window"), m_menuBar);
+    m_btnWindow->setFocusPolicy(Qt::NoFocus);
     connect(m_btnWindow, &QPushButton::clicked, this, &SessionWindow::onWindowClicked);
     m_menuBar->addWidget(m_btnWindow);
 
     m_btnFullscreen = new QPushButton(LanguageManager::tr("fullscreen"), m_menuBar);
+    m_btnFullscreen->setFocusPolicy(Qt::NoFocus);
     connect(m_btnFullscreen, &QPushButton::clicked, this, &SessionWindow::onFullscreenClicked);
     m_menuBar->addWidget(m_btnFullscreen);
 
-    auto* menuBtn = new QPushButton("⋯", m_menuBar);
+    auto* menuBtn = new QPushButton(QString::fromUtf8("⋯"), m_menuBar);
+    menuBtn->setFocusPolicy(Qt::NoFocus);
     connect(menuBtn, &QPushButton::clicked, this, [this, menuBtn]() {
         auto* menu = new QMenu(this);
         menu->addAction(LanguageManager::tr("exit_connection"), this, &SessionWindow::onExitClicked);
@@ -134,20 +177,33 @@ void SessionWindow::buildUi() {
         menu->addAction(LanguageManager::tr("clipboard"), this, &SessionWindow::onClipboardClicked);
         menu->addAction(LanguageManager::tr("audio"), this, &SessionWindow::onAudioClicked);
         menu->popup(menuBtn->mapToGlobal(QPoint(0, menuBtn->height())));
+        if (m_videoLabel) m_videoLabel->setFocus();
     });
     m_menuBar->addWidget(menuBtn);
+
+    setProperty("streamState", QString());
+    setProperty("inputState", QString());
+    setProperty("lastMoveMs", qint64(0));
+    setProperty("skipNextRelease", false);
+
+    refreshStatusText();
 }
 
-void SessionWindow::applyLanguage() {
+void SessionWindow::refreshStatusText()
+{
+    if (!m_statusLabel) return;
+    const QString s = property("streamState").toString();
+    const QString i = property("inputState").toString();
+    m_statusLabel->setText(buildStatusText(s, i));
+}
+
+void SessionWindow::applyLanguage()
+{
     setWindowTitle("RemoteControl - " + m_host.displayName());
     if (m_btnWindow) m_btnWindow->setText(LanguageManager::tr("window"));
     if (m_btnFullscreen) m_btnFullscreen->setText(LanguageManager::tr("fullscreen"));
     if (m_floatDisconnect) m_floatDisconnect->setText(LanguageManager::tr("disconnect"));
     if (m_floatWindow) m_floatWindow->setText(LanguageManager::tr("window"));
-    if (m_statusLabel) {
-        m_statusLabel->setText(m_fullscreen ? LanguageManager::tr("fullscreen")
-                                            : LanguageManager::tr("window"));
-    }
     if (m_infoLabel) {
         m_infoLabel->setText(QString("%1 • %2 • %3 • %4")
             .arg(m_resolution)
@@ -155,10 +211,12 @@ void SessionWindow::applyLanguage() {
             .arg(m_quality)
             .arg(m_host.encoder));
     }
+    refreshStatusText();
     updateFloatBar();
 }
 
-void SessionWindow::setFullscreen(bool value) {
+void SessionWindow::setFullscreen(bool value)
+{
     m_fullscreen = value;
     if (m_fullscreen) {
         setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
@@ -168,64 +226,80 @@ void SessionWindow::setFullscreen(bool value) {
         showNormal();
     }
     applyLanguage();
+    if (m_videoLabel) {
+        m_videoLabel->setFocus();
+    }
 }
 
-bool SessionWindow::isFullscreen() const {
+bool SessionWindow::isFullscreen() const
+{
     return m_fullscreen;
 }
 
-void SessionWindow::setResolution(const QString& value) {
+void SessionWindow::setResolution(const QString& value)
+{
     m_resolution = value;
     SettingsManager::instance().setDefaultResolution(value);
     applyLanguage();
 }
 
-QString SessionWindow::resolution() const {
+QString SessionWindow::resolution() const
+{
     return m_resolution;
 }
 
-void SessionWindow::setFps(int value) {
+void SessionWindow::setFps(int value)
+{
     m_fps = value;
     SettingsManager::instance().setDefaultFps(value);
     applyLanguage();
 }
 
-int SessionWindow::fps() const {
+int SessionWindow::fps() const
+{
     return m_fps;
 }
 
-void SessionWindow::setQuality(const QString& value) {
+void SessionWindow::setQuality(const QString& value)
+{
     m_quality = value;
     SettingsManager::instance().setDefaultQuality(value);
     applyLanguage();
 }
 
-QString SessionWindow::quality() const {
+QString SessionWindow::quality() const
+{
     return m_quality;
 }
 
-HostInfo SessionWindow::host() const {
+HostInfo SessionWindow::host() const
+{
     return m_host;
 }
 
-void SessionWindow::disconnectHost() {
+void SessionWindow::disconnectHost()
+{
     close();
 }
 
-void SessionWindow::onExitClicked() {
+void SessionWindow::onExitClicked()
+{
     emit disconnected();
     close();
 }
 
-void SessionWindow::onFullscreenClicked() {
+void SessionWindow::onFullscreenClicked()
+{
     setFullscreen(true);
 }
 
-void SessionWindow::onWindowClicked() {
+void SessionWindow::onWindowClicked()
+{
     setFullscreen(false);
 }
 
-void SessionWindow::onResolutionClicked() {
+void SessionWindow::onResolutionClicked()
+{
     QStringList items = {"3840x2160", "2560x1440", "1920x1080", "1280x720"};
     int current = items.indexOf(m_resolution);
     if (current < 0) current = 2;
@@ -235,7 +309,8 @@ void SessionWindow::onResolutionClicked() {
     if (ok && !value.isEmpty()) setResolution(value);
 }
 
-void SessionWindow::onFpsClicked() {
+void SessionWindow::onFpsClicked()
+{
     QStringList items = {"15", "30", "60", "120"};
     int current = items.indexOf(QString::number(m_fps));
     if (current < 0) current = 1;
@@ -245,7 +320,8 @@ void SessionWindow::onFpsClicked() {
     if (ok && !value.isEmpty()) setFps(value.toInt());
 }
 
-void SessionWindow::onQualityClicked() {
+void SessionWindow::onQualityClicked()
+{
     QStringList items = {LanguageManager::tr("fluent"),
                          LanguageManager::tr("clear"),
                          LanguageManager::tr("custom")};
@@ -261,22 +337,26 @@ void SessionWindow::onQualityClicked() {
     }
 }
 
-void SessionWindow::onFileTransferClicked() {
+void SessionWindow::onFileTransferClicked()
+{
     QMessageBox::information(this, LanguageManager::tr("file_transfer"),
         m_host.displayName());
 }
 
-void SessionWindow::onClipboardClicked() {
+void SessionWindow::onClipboardClicked()
+{
     QMessageBox::information(this, LanguageManager::tr("clipboard"),
         m_host.displayName());
 }
 
-void SessionWindow::onAudioClicked() {
+void SessionWindow::onAudioClicked()
+{
     QMessageBox::information(this, LanguageManager::tr("audio"),
         m_host.displayName());
 }
 
-void SessionWindow::startStream() {
+void SessionWindow::startStream()
+{
     m_client = new StreamClient(this);
     m_client->setFps(m_fps);
     connect(m_client, &StreamClient::frameReceived,
@@ -290,7 +370,8 @@ void SessionWindow::startStream() {
     m_client->connectToHost(m_host.ip);
 }
 
-void SessionWindow::stopStream() {
+void SessionWindow::stopStream()
+{
     if (m_client) {
         m_client->disconnectFromHost();
         m_client->deleteLater();
@@ -298,16 +379,22 @@ void SessionWindow::stopStream() {
     }
 }
 
-void SessionWindow::startInput() {
+void SessionWindow::startInput()
+{
     m_inputClient = new InputClient(this);
     connect(m_inputClient, &InputClient::connected,
             this, &SessionWindow::onInputConnected);
     connect(m_inputClient, &InputClient::disconnected,
             this, &SessionWindow::onInputDisconnected);
-    m_inputClient->connectToHost(m_host.ip, QSysInfo::machineHostName());
+    connect(m_inputClient, &InputClient::errorOccurred,
+            this, &SessionWindow::onStreamError);
+
+    m_inputClient->connectToHost(m_host.ip, InputClient::PORT,
+                                 QSysInfo::machineHostName());
 }
 
-void SessionWindow::stopInput() {
+void SessionWindow::stopInput()
+{
     if (m_inputClient) {
         m_inputClient->disconnectFromHost();
         m_inputClient->deleteLater();
@@ -315,21 +402,22 @@ void SessionWindow::stopInput() {
     }
 }
 
-void SessionWindow::updateFloatBar() {
+void SessionWindow::updateFloatBar()
+{
     if (!m_floatBar) return;
     if (!m_fullscreen) {
         m_floatBar->hide();
         return;
     }
     if (!m_videoWidget) return;
-    int x = m_videoWidget->width() - m_floatBar->width() - 10;
-    if (x < 10) x = 10;
+    const int x = qMax(10, m_videoWidget->width() - m_floatBar->width() - 10);
     m_floatBar->move(x, 10);
     m_floatBar->show();
     m_floatBar->raise();
 }
 
-quint32 SessionWindow::qtKeyToVk(int qtKey) const {
+quint32 SessionWindow::qtKeyToVk(int qtKey) const
+{
     switch (qtKey) {
         case Qt::Key_Escape: return 0x1B;
         case Qt::Key_Tab: return 0x09;
@@ -369,52 +457,95 @@ quint32 SessionWindow::qtKeyToVk(int qtKey) const {
     return static_cast<quint32>(qtKey);
 }
 
-void SessionWindow::sendMouseAt(const QPoint& pos, int type, int button, int wheelDelta) {
-    if (!m_inputClient || !m_videoLabel) return;
-    if (m_videoLabel->width() <= 0 || m_videoLabel->height() <= 0) return;
-    double nx = pos.x() / static_cast<double>(m_videoLabel->width());
-    double ny = pos.y() / static_cast<double>(m_videoLabel->height());
+QPoint SessionWindow::mapToVideo(const QPoint& pos) const
+{
+    if (!m_videoLabel) return pos;
+
+    const QPixmap pm = property("lastPixmap").toPixmap();
+    const QRect r = displayedRect(m_videoLabel, pm);
+    if (r.width() <= 0 || r.height() <= 0) {
+        return QPoint(0, 0);
+    }
+
+    double nx = double(pos.x() - r.x()) / double(r.width());
+    double ny = double(pos.y() - r.y()) / double(r.height());
     if (nx < 0.0) nx = 0.0;
     if (nx > 1.0) nx = 1.0;
     if (ny < 0.0) ny = 0.0;
     if (ny > 1.0) ny = 1.0;
+
+    return QPoint(qRound(nx * 10000), qRound(ny * 10000));
+}
+
+void SessionWindow::sendMouseAt(const QPoint& pos, int type, int button, int wheelDelta)
+{
+    if (!m_inputClient || !m_videoLabel) return;
+    if (!m_inputClient->isConnected()) return;
+
+    const QPoint mapped = mapToVideo(pos);
+    const double nx = mapped.x() / 10000.0;
+    const double ny = mapped.y() / 10000.0;
+
     if (type == 0) m_inputClient->sendMouseMove(nx, ny);
     else if (type == 1) m_inputClient->sendMouseDown(nx, ny, button);
     else if (type == 2) m_inputClient->sendMouseUp(nx, ny, button);
     else if (type == 3) m_inputClient->sendMouseWheel(nx, ny, wheelDelta);
 }
 
-bool SessionWindow::eventFilter(QObject* watched, QEvent* event) {
+bool SessionWindow::eventFilter(QObject* watched, QEvent* event)
+{
     if (watched != m_videoLabel && watched != m_videoWidget) {
         return QMainWindow::eventFilter(watched, event);
     }
+
     switch (event->type()) {
         case QEvent::MouseButtonPress: {
             auto* me = static_cast<QMouseEvent*>(event);
-            int btn = me->button() == Qt::LeftButton ? 0
-                    : me->button() == Qt::RightButton ? 1 : 2;
+            if (me->button() != Qt::LeftButton
+                && me->button() != Qt::RightButton
+                && me->button() != Qt::MiddleButton) {
+                break;
+            }
+            if (m_videoLabel) m_videoLabel->setFocus();
+            const int btn = me->button() == Qt::LeftButton ? 0
+                          : me->button() == Qt::RightButton ? 1 : 2;
             m_pressedButton = btn;
+            setProperty("skipNextRelease", false);
             sendMouseAt(me->position().toPoint(), 1, btn, 0);
-            return true;
-        }
-        case QEvent::MouseButtonRelease: {
-            auto* me = static_cast<QMouseEvent*>(event);
-            int btn = me->button() == Qt::LeftButton ? 0
-                    : me->button() == Qt::RightButton ? 1 : 2;
-            m_pressedButton = -1;
-            sendMouseAt(me->position().toPoint(), 2, btn, 0);
             return true;
         }
         case QEvent::MouseButtonDblClick: {
             auto* me = static_cast<QMouseEvent*>(event);
-            int btn = me->button() == Qt::LeftButton ? 0
-                    : me->button() == Qt::RightButton ? 1 : 2;
+            const int btn = me->button() == Qt::LeftButton ? 0
+                          : me->button() == Qt::RightButton ? 1 : 2;
             sendMouseAt(me->position().toPoint(), 1, btn, 0);
+            sendMouseAt(me->position().toPoint(), 2, btn, 0);
+            setProperty("skipNextRelease", true);
+            return true;
+        }
+        case QEvent::MouseButtonRelease: {
+            auto* me = static_cast<QMouseEvent*>(event);
+            const int btn = me->button() == Qt::LeftButton ? 0
+                          : me->button() == Qt::RightButton ? 1 : 2;
+            m_pressedButton = -1;
+
+            if (property("skipNextRelease").toBool()) {
+                setProperty("skipNextRelease", false);
+                return true;
+            }
             sendMouseAt(me->position().toPoint(), 2, btn, 0);
             return true;
         }
         case QEvent::MouseMove: {
             auto* me = static_cast<QMouseEvent*>(event);
+
+            const qint64 now = QDateTime::currentMSecsSinceEpoch();
+            const qint64 last = property("lastMoveMs").toLongLong();
+            if (now - last < 12) {
+                return true;
+            }
+            setProperty("lastMoveMs", now);
+
             sendMouseAt(me->position().toPoint(), 0, m_pressedButton, 0);
             return true;
         }
@@ -425,12 +556,16 @@ bool SessionWindow::eventFilter(QObject* watched, QEvent* event) {
         }
         case QEvent::KeyPress: {
             auto* ke = static_cast<QKeyEvent*>(event);
-            if (m_inputClient) m_inputClient->sendKeyDown(qtKeyToVk(ke->key()));
+            if (m_inputClient && m_inputClient->isConnected()) {
+                m_inputClient->sendKeyDown(static_cast<int>(qtKeyToVk(ke->key())));
+            }
             return true;
         }
         case QEvent::KeyRelease: {
             auto* ke = static_cast<QKeyEvent*>(event);
-            if (m_inputClient) m_inputClient->sendKeyUp(qtKeyToVk(ke->key()));
+            if (m_inputClient && m_inputClient->isConnected()) {
+                m_inputClient->sendKeyUp(static_cast<int>(qtKeyToVk(ke->key())));
+            }
             return true;
         }
         case QEvent::DragEnter: {
@@ -445,7 +580,7 @@ bool SessionWindow::eventFilter(QObject* watched, QEvent* event) {
         }
         case QEvent::Drop: {
             auto* de = static_cast<QDropEvent*>(event);
-            if (m_inputClient) {
+            if (m_inputClient && m_inputClient->isConnected()) {
                 for (const QUrl& url : de->mimeData()->urls()) {
                     if (!url.isLocalFile()) continue;
                     QFile f(url.toLocalFile());
@@ -464,43 +599,64 @@ bool SessionWindow::eventFilter(QObject* watched, QEvent* event) {
     return QMainWindow::eventFilter(watched, event);
 }
 
-void SessionWindow::keyPressEvent(QKeyEvent* event) {
-    if (m_inputClient) m_inputClient->sendKeyDown(qtKeyToVk(event->key()));
+void SessionWindow::keyPressEvent(QKeyEvent* event)
+{
+    if (m_inputClient && m_inputClient->isConnected()) {
+        m_inputClient->sendKeyDown(static_cast<int>(qtKeyToVk(event->key())));
+    }
     event->accept();
 }
 
-void SessionWindow::keyReleaseEvent(QKeyEvent* event) {
-    if (m_inputClient) m_inputClient->sendKeyUp(qtKeyToVk(event->key()));
+void SessionWindow::keyReleaseEvent(QKeyEvent* event)
+{
+    if (m_inputClient && m_inputClient->isConnected()) {
+        m_inputClient->sendKeyUp(static_cast<int>(qtKeyToVk(event->key())));
+    }
     event->accept();
 }
 
-void SessionWindow::onFrameReceived(const QImage& frame) {
+void SessionWindow::onFrameReceived(const QImage& frame)
+{
     if (!m_videoLabel || frame.isNull()) return;
+
     QPixmap pix = QPixmap::fromImage(frame);
-    QSize target = m_videoLabel->size();
+    const QSize target = m_videoLabel->size();
     if (!pix.isNull() && !target.isEmpty()) {
         pix = pix.scaled(target, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     }
+    setProperty("lastPixmap", pix);
     m_videoLabel->setPixmap(pix);
     updateFloatBar();
 }
 
-void SessionWindow::onStreamConnected() {
-    if (m_statusLabel) m_statusLabel->setText("Connected");
+void SessionWindow::onStreamConnected()
+{
+    setProperty("streamState", QStringLiteral("connected"));
+    refreshStatusText();
 }
 
-void SessionWindow::onStreamDisconnected() {
-    if (m_statusLabel) m_statusLabel->setText("Disconnected");
+void SessionWindow::onStreamDisconnected()
+{
+    setProperty("streamState", QStringLiteral("disconnected"));
+    refreshStatusText();
 }
 
-void SessionWindow::onStreamError(const QString& message) {
-    if (m_statusLabel) m_statusLabel->setText(message);
+void SessionWindow::onStreamError(const QString& message)
+{
+    if (m_statusLabel) {
+        m_statusLabel->setText(message);
+    }
 }
 
-void SessionWindow::onInputConnected() {
-    if (m_statusLabel) m_statusLabel->setText("Input Connected");
+void SessionWindow::onInputConnected()
+{
+    setProperty("inputState", QStringLiteral("connected"));
+    refreshStatusText();
+    if (m_videoLabel) m_videoLabel->setFocus();
 }
 
-void SessionWindow::onInputDisconnected() {
-    if (m_statusLabel) m_statusLabel->setText("Input Disconnected");
+void SessionWindow::onInputDisconnected()
+{
+    setProperty("inputState", QStringLiteral("disconnected"));
+    refreshStatusText();
 }
