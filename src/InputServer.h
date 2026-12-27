@@ -1,46 +1,73 @@
-#pragma once
+#ifndef INPUTSERVER_H
+#define INPUTSERVER_H
 
 #include <QObject>
 #include <QTcpServer>
 #include <QTcpSocket>
-#include <QList>
-#include <QMap>
-#include <QString>
 #include <QByteArray>
+#include <QHash>
+#include <QJsonObject>
+#include <QJsonValue>
+#include <QDateTime>
+#include <QString>
 
-class InputServer : public QObject {
+class InputServer : public QObject
+{
     Q_OBJECT
+
 public:
     static constexpr quint16 PORT = 45456;
+    static constexpr int MAX_CLIENTS = 4;
+    static constexpr int MAX_PACKET = 32 * 1024 * 1024;
 
     explicit InputServer(QObject* parent = nullptr);
     ~InputServer() override;
 
-    void start();
+    bool start();
     void stop();
-    void disconnectClients();
 
+    bool isRunning() const;
     int clientCount() const;
-    QString controllerName() const;
+
+    static QByteArray frameEncode(const QJsonObject& obj);
 
 signals:
-    void clientConnected(const QString& controllerName);
-    void clientDisconnected();
+    void clientConnected(const QString& name);
+    void clientDisconnected(const QString& name);
+    void logMessage(const QString& text);
 
 private slots:
     void onNewConnection();
-    void onClientDisconnected();
     void onReadyRead();
+    void onSocketDisconnected();
 
 private:
-    void handlePacket(const QByteArray& payload);
-    void injectMouse(const QString& type, double nx, double ny,
-                     int button, int wheelDelta);
-    void injectKey(quint32 vk, bool down);
-    void handleFileDrop(const QString& fileName, const QByteArray& data);
+    struct ClientState
+    {
+        QByteArray buffer;
+        QString name;
+        QDateTime connectedAt;
+        int lastKeyCode = 0;
+    };
+
+    void resetState(QTcpSocket* socket);
+    void drainBuffer(QTcpSocket* socket);
+    void dispatch(QTcpSocket* socket, const QJsonObject& obj);
+
+    void handleHello(QTcpSocket* socket, const QJsonObject& obj);
+    void handleMouseMove(const QJsonObject& obj);
+    void handleMouseDown(const QJsonObject& obj);
+    void handleMouseUp(const QJsonObject& obj);
+    void handleMouseWheel(const QJsonObject& obj);
+    void handleKeyDown(const QJsonObject& obj);
+    void handleKeyUp(const QJsonObject& obj);
+    void handleFileDrop(const QJsonObject& obj);
+
+    void sendJson(QTcpSocket* socket, const QJsonObject& obj);
 
     QTcpServer* m_server = nullptr;
-    QList<QTcpSocket*> m_clients;
-    QMap<QTcpSocket*, QByteArray> m_buffers;
-    QString m_controllerName;
+    QHash<QTcpSocket*, ClientState> m_clients;
+    bool m_running = false;
 };
+
+#endif // INPUTSERVER_H
