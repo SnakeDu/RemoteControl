@@ -29,6 +29,8 @@ public:
     bool isRunning() const;
     int clientCount() const;
 
+    void disconnectClients();
+
     static QByteArray frameEncode(const QJsonObject& obj);
 
 signals:
