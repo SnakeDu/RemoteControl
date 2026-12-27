@@ -47,7 +47,7 @@ QSet<quint32> g_pressedKeys;
 
 inline QString debugLogPath()
 {
-    return QStandardPaths::writableLocation(QStandardPaths::TemporaryLocation)
+    return QStandardPaths::writableLocation(QStandardPaths::TempLocation)
            + QStringLiteral("/RemoteControl-input.log");
 }
 
