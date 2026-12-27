@@ -27,16 +27,16 @@ inline double clamp01(double v)
     return v;
 }
 
-inline double readNorm(const QJsonObject& obj, const char* nxKey, const char* xKey)
+inline double readX(const QJsonObject& obj)
 {
-    if (obj.contains(nxKey)) return clamp01(obj.value(nxKey).toDouble());
-    return clamp01(obj.value(xKey).toDouble());
+    if (obj.contains(QLatin1String("nx"))) return clamp01(obj.value(QLatin1String("nx")).toDouble());
+    return clamp01(obj.value(QLatin1String("x")).toDouble());
 }
 
-inline double readNormY(const QJsonObject& obj, const char* nyKey, const char* yKey)
+inline double readY(const QJsonObject& obj)
 {
-    if (obj.contains(nyKey)) return clamp01(obj.value(nyKey).toDouble());
-    return clamp01(obj.value(yKey).toDouble());
+    if (obj.contains(QLatin1String("ny"))) return clamp01(obj.value(QLatin1String("ny")).toDouble());
+    return clamp01(obj.value(QLatin1String("y")).toDouble());
 }
 
 #ifdef Q_OS_WIN
@@ -86,7 +86,7 @@ void injectMouseWheel(double nx, double ny, int delta)
     in.mi.dy = toAbs(ny);
     in.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE
                     | MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_WHEEL;
-    in.mi.mouseData = static_cast<DWORD>(static_cast<long>(delta));
+    in.mi.mouseData = static_cast<DWORD>(delta);
     SendInput(1, &in, sizeof(INPUT));
 }
 
@@ -106,10 +106,12 @@ QString sanitizeFileName(const QString& raw)
 {
     QString name = QFileInfo(raw).fileName();
     name.replace(QStringLiteral(".."), QStringLiteral("_"));
+
     const QString bad = QStringLiteral("\\/:*?\"<>|");
     for (const QChar& ch : bad) {
         name.replace(ch, QLatin1Char('_'));
     }
+
     name = name.trimmed();
     if (name.isEmpty()) {
         name = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"));
@@ -123,15 +125,16 @@ QString sanitizeFileName(const QString& raw)
 QString uniquePath(const QString& dir, const QString& name)
 {
     QString candidate = dir + QStringLiteral("/") + name;
-    QFileInfo info(candidate);
+    const QFileInfo info(candidate);
     if (!info.exists()) return candidate;
 
     const QString base = info.completeBaseName();
     const QString suffix = info.suffix();
+
     for (int i = 1; i < 10000; ++i) {
-        QString n = suffix.isEmpty()
-                        ? QStringLiteral("%1 (%2)").arg(base).arg(i)
-                        : QStringLiteral("%1 (%2).%3").arg(base).arg(i).arg(suffix);
+        const QString n = suffix.isEmpty()
+                            ? QStringLiteral("%1 (%2)").arg(base).arg(i)
+                            : QStringLiteral("%1 (%2).%3").arg(base).arg(i).arg(suffix);
         candidate = dir + QStringLiteral("/") + n;
         if (!QFileInfo(candidate).exists()) return candidate;
     }
@@ -152,18 +155,19 @@ InputServer::~InputServer()
 
 bool InputServer::start()
 {
-    if (m_running) return true;
+    if (m_running && m_server && m_server->isListening()) {
+        return true;
+    }
 
     if (!m_server) {
         m_server = new QTcpServer(this);
     }
 
     if (!m_server->listen(QHostAddress::Any, PORT)) {
-        emit logMessage(QStringLiteral("[Input] listen fail: %1").arg(m_server->errorString()));
-        return false;
-    }
-
-    if (!m_server->isListening()) {
+        emit logMessage(QStringLiteral("[Input] listen failed on port %1: %2")
+                            .arg(PORT)
+                            .arg(m_server->errorString()));
+        m_running = false;
         return false;
     }
 
@@ -181,16 +185,26 @@ void InputServer::stop()
         m_server->close();
     }
 
-    const auto sockets = m_clients.keys();
+    const QList<QTcpSocket*> sockets = m_clients.keys();
     for (QTcpSocket* s : sockets) {
-        if (s) {
-            s->disconnect(this);
-            s->abort();
-            s->deleteLater();
-        }
+        if (!s) continue;
+        s->disconnect(this);
+        s->abort();
+        s->deleteLater();
     }
     m_clients.clear();
     m_running = false;
+}
+
+void InputServer::disconnectClients()
+{
+    const QList<QTcpSocket*> sockets = m_clients.keys();
+    for (QTcpSocket* s : sockets) {
+        if (!s) continue;
+        s->disconnect(this);
+        s->disconnectFromHost();
+    }
+    m_clients.clear();
 }
 
 bool InputServer::isRunning() const
@@ -232,7 +246,7 @@ void InputServer::onNewConnection()
         if (!socket) continue;
 
         if (m_clients.size() >= MAX_CLIENTS) {
-            emit logMessage(QStringLiteral("[Input] client limit reached, refused %1")
+            emit logMessage(QStringLiteral("[Input] limit reached, refused %1")
                                 .arg(socket->peerAddress().toString()));
             socket->disconnect(this);
             socket->abort();
@@ -265,8 +279,10 @@ void InputServer::onSocketDisconnected()
     QTcpSocket* socket = qobject_cast<QTcpSocket*>(sender());
     if (!socket) return;
 
-    auto it = m_clients.find(socket);
-    const QString name = (it != m_clients.end()) ? it->name : socket->peerAddress().toString();
+    auto it = m_clients.constFind(socket);
+    const QString name = (it != m_clients.constEnd())
+                            ? it->name
+                            : socket->peerAddress().toString();
 
     m_clients.remove(socket);
     socket->deleteLater();
@@ -279,42 +295,39 @@ void InputServer::onReadyRead()
 {
     QTcpSocket* socket = qobject_cast<QTcpSocket*>(sender());
     if (!socket) return;
-
-    auto it = m_clients.find(socket);
-    if (it == m_clients.end()) return;
+    if (!m_clients.contains(socket)) return;
 
     const QByteArray incoming = socket->readAll();
     if (incoming.isEmpty()) return;
 
-    it->buffer.append(incoming);
+    m_clients[socket].buffer.append(incoming);
     drainBuffer(socket);
 }
 
 void InputServer::drainBuffer(QTcpSocket* socket)
 {
-    auto it = m_clients.find(socket);
-    if (it == m_clients.end()) return;
-
-    ClientState& st = it.value();
+    if (!socket || !m_clients.contains(socket)) return;
 
     for (;;) {
-        bool handled = false;
+        if (!m_clients.contains(socket)) return;
 
-        if (st.buffer.size() >= 4) {
+        QByteArray& buffer = m_clients[socket].buffer;
+
+        if (buffer.size() >= 4) {
             const quint32 len =
-                (static_cast<quint32>(static_cast<quint8>(st.buffer.at(0))) << 24) |
-                (static_cast<quint32>(static_cast<quint8>(st.buffer.at(1))) << 16) |
-                (static_cast<quint32>(static_cast<quint8>(st.buffer.at(2))) << 8) |
-                (static_cast<quint32>(static_cast<quint8>(st.buffer.at(3))));
+                (static_cast<quint32>(static_cast<quint8>(buffer.at(0))) << 24) |
+                (static_cast<quint32>(static_cast<quint8>(buffer.at(1))) << 16) |
+                (static_cast<quint32>(static_cast<quint8>(buffer.at(2))) << 8) |
+                (static_cast<quint32>(static_cast<quint8>(buffer.at(3))));
 
             if (len > 0 && len <= static_cast<quint32>(MAX_PACKET)) {
                 const int need = 4 + static_cast<int>(len);
-                if (st.buffer.size() < need) {
-                    break;
+                if (buffer.size() < need) {
+                    return;
                 }
 
-                const QByteArray payload = st.buffer.mid(4, static_cast<int>(len));
-                st.buffer.remove(0, need);
+                const QByteArray payload = buffer.mid(4, static_cast<int>(len));
+                buffer.remove(0, need);
 
                 QJsonParseError err{};
                 const QJsonDocument doc = QJsonDocument::fromJson(payload, &err);
@@ -324,36 +337,35 @@ void InputServer::drainBuffer(QTcpSocket* socket)
                     emit logMessage(QStringLiteral("[Input] bad json: %1")
                                         .arg(err.errorString()));
                 }
-                handled = true;
-                if (st.buffer.isEmpty()) break;
+
+                if (buffer.isEmpty()) return;
                 continue;
             }
         }
 
-        const int nl = st.buffer.indexOf('\n');
+        const int nl = buffer.indexOf('\n');
         if (nl < 0) {
-            if (st.buffer.size() > MAX_PACKET) {
-                st.buffer.clear();
+            if (buffer.size() > MAX_PACKET) {
+                buffer.clear();
                 emit logMessage(QStringLiteral("[Input] buffer overflow, cleared"));
             }
-            break;
+            return;
         }
 
-        const QByteArray line = st.buffer.left(nl);
-        st.buffer.remove(0, nl + 1);
+        const QByteArray line = buffer.left(nl);
+        buffer.remove(0, nl + 1);
 
-        if (!line.trimmed().isEmpty()) {
+        const QByteArray trimmed = line.trimmed();
+        if (!trimmed.isEmpty()) {
             QJsonParseError err{};
-            const QJsonDocument doc = QJsonDocument::fromJson(line, &err);
+            const QJsonDocument doc = QJsonDocument::fromJson(trimmed, &err);
             if (err.error == QJsonParseError::NoError && doc.isObject()) {
                 dispatch(socket, doc.object());
             }
         }
-        handled = true;
-        if (st.buffer.isEmpty()) break;
-    }
 
-    (void)handled;
+        if (buffer.isEmpty()) return;
+    }
 }
 
 void InputServer::sendJson(QTcpSocket* socket, const QJsonObject& obj)
@@ -366,13 +378,14 @@ void InputServer::dispatch(QTcpSocket* socket, const QJsonObject& obj)
 {
     static int s_eventCount = 0;
 
-    const QString type = obj.value(QStringLiteral("type")).toString();
+    const QString type = obj.value(QLatin1String("type")).toString();
     if (type.isEmpty()) return;
 
     if (type != QLatin1String("hello")) {
         ++s_eventCount;
         if ((s_eventCount % 100) == 0) {
-            emit logMessage(QStringLiteral("[Input] events processed: %1").arg(s_eventCount));
+            emit logMessage(QStringLiteral("[Input] events processed: %1")
+                                .arg(s_eventCount));
         }
     }
 
@@ -399,26 +412,24 @@ void InputServer::handleHello(QTcpSocket* socket, const QJsonObject& obj)
 {
     auto it = m_clients.find(socket);
     if (it != m_clients.end()) {
-        const QString name = obj.value(QStringLiteral("name")).toString();
+        const QString name = obj.value(QLatin1String("name")).toString();
         if (!name.isEmpty()) {
             it->name = name;
         }
     }
 
     QJsonObject reply;
-    reply.insert(QStringLiteral("type"), QStringLiteral("hello_ok"));
-    reply.insert(QStringLiteral("server"), QStringLiteral("RemoteControl"));
-    reply.insert(QStringLiteral("version"), QStringLiteral("0.8"));
-    reply.insert(QStringLiteral("max_clients"), MAX_CLIENTS);
+    reply.insert(QLatin1String("type"), QStringLiteral("hello_ok"));
+    reply.insert(QLatin1String("server"), QStringLiteral("RemoteControl"));
+    reply.insert(QLatin1String("version"), QStringLiteral("0.8"));
+    reply.insert(QLatin1String("max_clients"), MAX_CLIENTS);
     sendJson(socket, reply);
 }
 
 void InputServer::handleMouseMove(const QJsonObject& obj)
 {
 #ifdef Q_OS_WIN
-    const double nx = readNorm(obj, "nx", "x");
-    const double ny = readNormY(obj, "ny", "y");
-    injectMouseMove(nx, ny);
+    injectMouseMove(readX(obj), readY(obj));
 #else
     Q_UNUSED(obj);
 #endif
@@ -427,10 +438,8 @@ void InputServer::handleMouseMove(const QJsonObject& obj)
 void InputServer::handleMouseDown(const QJsonObject& obj)
 {
 #ifdef Q_OS_WIN
-    const double nx = readNorm(obj, "nx", "x");
-    const double ny = readNormY(obj, "ny", "y");
-    const int button = obj.value(QStringLiteral("button")).toInt(0);
-    injectMouseButton(nx, ny, button, true);
+    const int button = obj.value(QLatin1String("button")).toInt(0);
+    injectMouseButton(readX(obj), readY(obj), button, true);
 #else
     Q_UNUSED(obj);
 #endif
@@ -439,10 +448,8 @@ void InputServer::handleMouseDown(const QJsonObject& obj)
 void InputServer::handleMouseUp(const QJsonObject& obj)
 {
 #ifdef Q_OS_WIN
-    const double nx = readNorm(obj, "nx", "x");
-    const double ny = readNormY(obj, "ny", "y");
-    const int button = obj.value(QStringLiteral("button")).toInt(0);
-    injectMouseButton(nx, ny, button, false);
+    const int button = obj.value(QLatin1String("button")).toInt(0);
+    injectMouseButton(readX(obj), readY(obj), button, false);
 #else
     Q_UNUSED(obj);
 #endif
@@ -451,11 +458,9 @@ void InputServer::handleMouseUp(const QJsonObject& obj)
 void InputServer::handleMouseWheel(const QJsonObject& obj)
 {
 #ifdef Q_OS_WIN
-    const double nx = readNorm(obj, "nx", "x");
-    const double ny = readNormY(obj, "ny", "y");
-    const int delta = obj.value(QStringLiteral("delta")).toInt(0);
+    const int delta = obj.value(QLatin1String("delta")).toInt(0);
     if (delta != 0) {
-        injectMouseWheel(nx, ny, delta);
+        injectMouseWheel(readX(obj), readY(obj), delta);
     }
 #else
     Q_UNUSED(obj);
@@ -465,14 +470,8 @@ void InputServer::handleMouseWheel(const QJsonObject& obj)
 void InputServer::handleKeyDown(const QJsonObject& obj)
 {
 #ifdef Q_OS_WIN
-    const int vk = obj.value(QStringLiteral("vk")).toInt(0);
+    const int vk = obj.value(QLatin1String("vk")).toInt(0);
     if (vk <= 0) return;
-
-    auto it = m_clients.find(obj.value(QStringLiteral("_sock")).toString().isEmpty()
-                                 ? QTcpSocket*{}
-                                 : QTcpSocket*{});
-    (void)it;
-
     injectKey(vk, false);
 #else
     Q_UNUSED(obj);
@@ -482,7 +481,7 @@ void InputServer::handleKeyDown(const QJsonObject& obj)
 void InputServer::handleKeyUp(const QJsonObject& obj)
 {
 #ifdef Q_OS_WIN
-    const int vk = obj.value(QStringLiteral("vk")).toInt(0);
+    const int vk = obj.value(QLatin1String("vk")).toInt(0);
     if (vk <= 0) return;
     injectKey(vk, true);
 #else
@@ -492,8 +491,8 @@ void InputServer::handleKeyUp(const QJsonObject& obj)
 
 void InputServer::handleFileDrop(const QJsonObject& obj)
 {
-    const QString name = sanitizeFileName(obj.value(QStringLiteral("name")).toString());
-    const QString b64 = obj.value(QStringLiteral("data")).toString();
+    const QString name = sanitizeFileName(obj.value(QLatin1String("name")).toString());
+    const QString b64 = obj.value(QLatin1String("data")).toString();
 
     if (name.isEmpty() || b64.isEmpty()) {
         emit logMessage(QStringLiteral("[Input] file_drop ignored (empty)"));
@@ -502,7 +501,7 @@ void InputServer::handleFileDrop(const QJsonObject& obj)
 
     const QByteArray data = QByteArray::fromBase64(b64.toLatin1());
     if (data.isEmpty()) {
-        emit logMessage(QStringLiteral("[Input] file_drop ignored (decode fail)"));
+        emit logMessage(QStringLiteral("[Input] file_drop ignored (decode failed)"));
         return;
     }
 
@@ -515,7 +514,7 @@ void InputServer::handleFileDrop(const QJsonObject& obj)
     const QString path = uniquePath(dir, name);
     QFile out(path);
     if (!out.open(QIODevice::WriteOnly)) {
-        emit logMessage(QStringLiteral("[Input] file_drop write fail: %1").arg(path));
+        emit logMessage(QStringLiteral("[Input] file_drop write failed: %1").arg(path));
         return;
     }
     out.write(data);
