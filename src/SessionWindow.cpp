@@ -312,7 +312,8 @@ void SessionWindow::buildUi()
 {
     auto* central = new QWidget(this);
     auto* layout = new QVBoxLayout(central);
-    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setContentsMargins(0, 0, 0  * 0);
+    layout->setContentsMargins(0, 0, 0);
     layout->setSpacing(0);
     setCentralWidget(central);
 
@@ -901,7 +902,7 @@ void SessionWindow::setFloatBarVisible(bool show)
     if (m_floatBarTimer) m_floatBarTimer->stop();
 }
 
-void SessionWindow::qtKeyToVk(int qtKey) const
+quint32 SessionWindow::qtKeyToVk(int qtKey) const
 {
     QtKeyMapping m{};
     if (mapQtKey(qtKey, m) && m.vk != 0) {
