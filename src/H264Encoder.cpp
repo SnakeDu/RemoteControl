@@ -87,12 +87,17 @@ bool H264Encoder::isConfigured() const
 // ---------------------------------------------------------------------------
 static qint64 computeBitrate(int w, int h, int fps, int quality)
 {
-    double bpp = 0.08;
-    if (quality <= 33)      bpp = 0.04;
-    else if (quality <= 66) bpp = 0.08;
-    else                    bpp = 0.12;
+    // ultrafast 预设效率较低，需要更高的码率才能维持画质
+    double bpp = 0.10;
+    if (quality <= 33)      bpp = 0.05;
+    else if (quality <= 66) bpp = 0.10;
+    else                    bpp = 0.15;
 
-    return qint64(w) * h * fps * bpp;
+    // 局域网带宽充足，上限给到 80 Mbps，下限 2 Mbps
+    qint64 br = qint64(w) * h * fps * bpp;
+    if (br < 2000000)  br = 2000000;
+    if (br > 80000000) br = 80000000;
+    return br;
 }
 
 bool H264Encoder::configure(int width, int height, int fps, int quality)
@@ -174,6 +179,14 @@ bool H264Encoder::openContext()
     m_ctx->bit_rate     = m_bitrate;
     m_ctx->flags       |= AV_CODEC_FLAG_LOW_DELAY;
 
+    // ---- 按编码器调优：远端桌面要「快」和「低延迟」 ----
+    if (encName == QLatin1String("libx264")) {
+        // ultrafast：编码速度提升约 5~10 倍（代价是码率略增，已用高 bitrate 补偿）
+        // zerolatency：关闭 lookahead / 帧缓冲，编完立刻输出
+        av_opt_set(m_ctx->priv_data, "preset", "ultrafast",   0);
+        av_opt_set(m_ctx->priv_data, "tune",   "zerolatency", 0);
+    }
+
     int ret = avcodec_open2(m_ctx, codec, nullptr);
     if (ret != 0) {
         char errbuf[AV_ERROR_MAX_STRING_SIZE] = {0};
@@ -236,9 +249,31 @@ bool H264Encoder::openContext()
 }
 
 // ---------------------------------------------------------------------------
+// 把编码器输出队列里所有现成的 packet 全部搬出来
+bool H264Encoder::drainPackets(QByteArray* outPacket)
+{
+#if RC_WITH_FFMPEG
+    if (!m_ctx || !m_pkt) return false;
+    bool got = false;
+    while (avcodec_receive_packet(m_ctx, m_pkt) == 0) {
+        if (m_pkt->size > 0) {
+            outPacket->append(reinterpret_cast<const char*>(m_pkt->data),
+                              size_t(m_pkt->size));
+            got = true;
+        }
+        av_packet_unref(m_pkt);
+    }
+    return got;
+#else
+    Q_UNUSED(outPacket);
+    return false;
+#endif
+}
+
 bool H264Encoder::encodeFrame(const QImage& image, QByteArray* outPacket)
 {
     if (!outPacket) return false;
+    outPacket->clear();
 
 #if RC_WITH_FFMPEG
     if (!m_ctx || !m_sws || !m_frame || !m_pkt) return false;
@@ -271,7 +306,9 @@ bool H264Encoder::encodeFrame(const QImage& image, QByteArray* outPacket)
 
     int ret = avcodec_send_frame(m_ctx, m_frame);
     if (ret == AVERROR(EAGAIN)) {
-        // 编码器暂时忙，这一帧丢弃，下帧再来（不算错误）
+        // 编码器内部队列满：先把能拿的输出搬走解除阻塞，
+        // 再丢弃这一帧（宁可丢帧也不积压，防止画面卡死变灰屏）
+        drainPackets(outPacket);
         return true;
     }
     if (ret < 0) {
@@ -281,13 +318,7 @@ bool H264Encoder::encodeFrame(const QImage& image, QByteArray* outPacket)
         return false;
     }
 
-    while (avcodec_receive_packet(m_ctx, m_pkt) == 0) {
-        if (m_pkt->size > 0) {
-            outPacket->append(reinterpret_cast<const char*>(m_pkt->data),
-                              size_t(m_pkt->size));
-        }
-        av_packet_unref(m_pkt);
-    }
+    drainPackets(outPacket);
 
     return true;
 #else
