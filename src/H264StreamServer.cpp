@@ -82,6 +82,12 @@ void H264StreamServer::start()
 
     m_encoder = new H264Encoder();
 
+    // 先预设解析度，让启动日志立刻看得到用哪个编码器
+    if (QScreen* screen = QGuiApplication::primaryScreen()) {
+        const QSize t = computeTargetSize(screen->size());
+        m_encoder->configure(t.width(), t.height(), m_fps, m_quality);
+    }
+
     if (!m_timer->isActive()) {
         m_timer->setInterval(1000 / m_fps);
         m_timer->start();
