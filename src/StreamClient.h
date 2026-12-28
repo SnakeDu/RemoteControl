@@ -23,6 +23,7 @@ public:
 
 signals:
     void frameReceived(const QImage& frame);
+    void frameBytesReceived(qint64 bytes);
     void connected();
     void disconnected();
     void errorOccurred(const QString& message);
