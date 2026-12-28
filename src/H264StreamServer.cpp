@@ -284,16 +284,19 @@ void H264StreamServer::captureAndEncode()
 
     // 防护：若 grabWindow 只给逻辑像素（图比目标小），
     // 硬放大不会增加细节只会更糊 → 退回实际拿到的尺寸
+    // 防护：若 grabWindow 只给逻辑像素（图比目标小），
+    // 硬放大不会增加细节只会更糊 → 退回实际拿到的尺寸
     if (img.width() < target.width() || img.height() < target.height()) {
         static bool s_warned = false;
         if (!s_warned) {
             s_warned = true;
+            const QSize fb = computeTargetSize(img.size());
             h264Log(QStringLiteral("WARNING: grabWindow only returned %1x%2 "
-                                   "(logical pixels), cannot reach %3x%4 — "
-                                   "falling back to %5")
+                                   "(logical pixels), cannot reach %3x%4 - "
+                                   "falling back to %5x%6")
                     .arg(img.width()).arg(img.height())
                     .arg(target.width()).arg(target.height())
-                    .arg(computeTargetSize(img.size()).toString()));
+                    .arg(fb.width()).arg(fb.height()));
         }
         target = computeTargetSize(img.size());
     }
