@@ -157,6 +157,8 @@ void H264StreamClient::onReadyRead()
         const QByteArray payload = m_buffer.mid(4, int(len));
         m_buffer.remove(0, 4 + int(len));
 
+        emit bytesReceived(qint64(payload.size()));
+
         feedPacket(payload);
     }
 }
