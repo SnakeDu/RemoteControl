@@ -58,7 +58,9 @@ bool EncoderDetector::probeWithOpen(const QString& encoderName, QString* detailO
 
             const int ret = avcodec_open2(ctx, codec, nullptr);
             if (ret == 0) {
-                detail = QString::fromLatin1(avcodec_get_name(codec->codec_id));
+                // 注意：用 codec->name 而不是 avcodec_get_name(codec->id)
+                // 新版 FFmpeg 已把 AVCodec::codec_id 改名，->name 最稳定
+                detail = QString::fromLatin1(codec->name);
                 avcodec_free_context(&ctx);
                 if (detailOut) *detailOut = detail;
                 return true;
@@ -118,9 +120,10 @@ void EncoderDetector::initialize()
 #if RC_WITH_FFMPEG
     {
         const AVCodec* dec = avcodec_find_decoder(AV_CODEC_ID_H264);
+        // 同样改用 dec->name，避免 codec_id 在新版被改名
         g_decoderInfo = dec
-            ? (QStringLiteral("OK (")
-               + QString::fromLatin1(avcodec_get_name(dec->codec_id))
+            ? (QString::fromUtf8("OK (")
+               + QString::fromLatin1(dec->name)
                + QStringLiteral(")"))
             : QStringLiteral("MISSING");
     }
