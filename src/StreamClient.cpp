@@ -81,6 +81,8 @@ void StreamClient::onReadyRead() {
         const QByteArray jpeg = m_buffer.left(static_cast<int>(len));
         m_buffer.remove(0, static_cast<int>(len));
 
+        emit frameBytesReceived(qint64(jpeg.size()));
+
         QImage image;
         if (image.loadFromData(jpeg, "JPEG")) {
             emit frameReceived(image);
