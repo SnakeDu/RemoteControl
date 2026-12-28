@@ -129,10 +129,10 @@ bool mapQtKey(int qtKey, QtKeyMapping& out)
         case Qt::Key_AsciiCircum:  out.vk = VK_OEM_5;      out.shift = true;  return true; // ^
         case Qt::Key_Underscore:   out.vk = VK_OEM_MINUS;  out.shift = true;  return true; // _
         case Qt::Key_QuoteLeft:    out.vk = VK_OEM_3;                              return true; // `
-        case Qt::Key_BraceLeft:    out.vk = VK_OEM_4;      out.shift = true;  return true; // {
-        case Qt::Key_Bar:          out.vk = VK_OEM_5;      out.shift = true;  return true; // |
-        case Qt::Key_BraceRight:   out.vk = VK_OEM_6;      out.shift = true;  return true; // }
-        case Qt::Key_AsciiTilde:   out.vk = VK_OEM_3;      out.shift = true;  return true; // ~
+        case Qt::Key_BraceLeft:    out.vk = VK_OEM_4;                              return true; // {
+        case Qt::Key_Bar:          out.vk = VK_OEM_5;                              return true; // |
+        case Qt::Key_BraceRight:   out.vk = VK_OEM_6;                              return true; // }
+        case Qt::Key_AsciiTilde:   out.vk = VK_OEM_3;                              return true; // ~
         default: break;
     }
 
@@ -510,9 +510,10 @@ QString SessionWindow::statsText() const
     const QString req = resolutionLabel(m_resolution);
     const QString qLabel = qualityLabel(m_quality);
 
-    return QString::fromUtf8("JPEG   %1 → %2\n"
+    // 串流管线固定是 H.264，直接显示真实编码
+    return QString::fromUtf8("H.264   %1 → %2\n"
                              "%3\n"
-                             "%4 fps   %5 %6 --\n"
+                             "%4 FPS   %5 %6 ms\n"
                              "%7 Mbps")
         .arg(actual, req)
         .arg(qLabel)
