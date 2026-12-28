@@ -11,8 +11,6 @@ find_package(Qt6 REQUIRED COMPONENTS Widgets Network)
 
 # ---------------------------------------------------------------------------
 # FFmpeg（shared build）
-#   GitHub Actions 会传 -DFFMPEG_ROOT=<解压后的根目录>
-#   本机编译也可以手动指定：cmake -DFFMPEG_ROOT=C:/ffmpeg ...
 # ---------------------------------------------------------------------------
 set(FFMPEG_ROOT "" CACHE PATH "Root of FFmpeg shared build (contains bin/ lib/ include/)")
 
@@ -20,7 +18,6 @@ if(NOT FFMPEG_ROOT AND DEFINED ENV{FFMPEG_ROOT})
     set(FFMPEG_ROOT "$ENV{FFMPEG_ROOT}")
 endif()
 
-# 清掉旧快取，避免换路径后读到 stale 结果
 unset(FFMPEG_INCLUDE_DIR CACHE)
 foreach(_l IN ITEMS avcodec avformat avutil swscale swresample)
     unset(FFMPEG_LIB_${_l} CACHE)
@@ -96,6 +93,8 @@ add_executable(RemoteControl WIN32
     src/SessionManager.cpp
     src/StreamServer.h
     src/StreamServer.cpp
+    src/H264Encoder.h
+    src/H264Encoder.cpp
     src/StreamClient.h
     src/StreamClient.cpp
     src/InputServer.h
