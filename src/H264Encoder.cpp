@@ -9,6 +9,7 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/error.h>
+#include <libavutil/opt.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/rational.h>
 #include <libswscale/swscale.h>
@@ -294,7 +295,7 @@ bool H264Encoder::encodeFrame(const QImage& image, QByteArray* outPacket)
     }
 
     uint8_t* srcData[4]     = { src.bits(), nullptr, nullptr, nullptr };
-    int      srcLinesize[4] = { src.bytesPerLine(), 0, 0, 0 };
+    int      srcLinesize[4] = { static_cast<int>(src.bytesPerLine()), 0, 0, 0 };
 
     sws_scale(m_sws, srcData, srcLinesize, 0, m_height,
               m_frame->data, m_frame->linesize);
