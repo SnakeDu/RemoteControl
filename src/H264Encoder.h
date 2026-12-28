@@ -49,6 +49,10 @@ public:
 private:
     bool openContext();
 
+    // 把编码器输出队列里所有现成的 packet 全部搬出来
+    // （EAGAIN 壅塞时呼叫，解除编码器阻塞，防止画面卡死变灰屏）
+    bool drainPackets(QByteArray* outPacket);
+
     AVCodecContext* m_ctx   = nullptr;
     AVFrame*        m_frame = nullptr;
     AVPacket*       m_pkt   = nullptr;
