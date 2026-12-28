@@ -99,6 +99,8 @@ add_executable(RemoteControl WIN32
     src/H264StreamServer.cpp
     src/StreamClient.h
     src/StreamClient.cpp
+    src/H264StreamClient.h
+    src/H264StreamClient.cpp
     src/InputServer.h
     src/InputServer.cpp
     src/InputClient.h
