@@ -56,8 +56,8 @@ static void h264Log(const QString& msg)
 // DXGI Desktop Duplication 截屏：GPU 直接拿画面，4K 也能 60 FPS
 // （grabWindow 走 GDI，4K 一次要 100ms，是掉帧的根源）
 //
-// 注意：刻意不调用 IDXGIOutputDuplication::GetDesc（部分 SDK 标头下
-// 会让 MSVC 报 void->HRESULT 错误），改为从抓到的帧纹理读尺寸/格式，
+// 注意：不调用 IDXGIOutputDuplication::GetDesc（部分 SDK 标头下会让
+// MSVC 报 void->HRESULT 错误），改为从抓到的帧纹理读尺寸/格式，
 // 暂存纹理延迟创建，解析度变化时自动重建。
 // ---------------------------------------------------------------------------
 #ifdef Q_OS_WIN
@@ -72,14 +72,21 @@ public:
         if (m_coInit) CoUninitialize();
     }
 
+    static QString hrStr(HRESULT hr)
+    {
+        return QStringLiteral("0x%1")
+            .arg(static_cast<quint32>(hr), 8, 16, QLatin1Char('0'));
+    }
+
     bool init()
     {
         release();
+        m_firstGrabLogged = false;
 
         HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         m_coInit = SUCCEEDED(hr);
         if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) {
-            m_err = QStringLiteral("CoInitializeEx failed");
+            m_err = QStringLiteral("CoInitializeEx failed (%1)").arg(hrStr(hr));
             return false;
         }
 
@@ -87,47 +94,60 @@ public:
                                nullptr, 0, D3D11_SDK_VERSION,
                                &m_device, nullptr, &m_context);
         if (FAILED(hr) || !m_device || !m_context) {
-            m_err = QStringLiteral("D3D11CreateDevice failed");
+            m_err = QStringLiteral("D3D11CreateDevice failed (%1)").arg(hrStr(hr));
             release();
             return false;
         }
 
-        IDXGIAdapter* adapter = nullptr;
-        if (FAILED(m_device->QueryInterface(IID_PPV_ARGS(&adapter))) || !adapter) {
-            m_err = QStringLiteral("no DXGI adapter");
+        IDXGIFactory1* factory = nullptr;
+        hr = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
+        if (FAILED(hr) || !factory) {
+            m_err = QStringLiteral("CreateDXGIFactory1 failed (%1)").arg(hrStr(hr));
             release();
             return false;
         }
 
-        IDXGIOutput* output = nullptr;
-        if (FAILED(adapter->EnumOutputs(0, &output)) || !output) {
-            m_err = QStringLiteral("EnumOutputs(0) failed");
+        // 遍历所有适配器 x 所有输出，第一个能开桌面复制的就是它
+        for (UINT ai = 0; ; ++ai) {
+            IDXGIAdapter* adapter = nullptr;
+            if (FAILED(factory->EnumAdapters(ai, &adapter))) break;
+
+            for (UINT oi = 0; ; ++oi) {
+                IDXGIOutput* output = nullptr;
+                if (FAILED(adapter->EnumOutputs(oi, &output))) break;
+
+                IDXGIOutput1* output1 = nullptr;
+                const HRESULT hq = output->QueryInterface(IID_PPV_ARGS(&output1));
+
+                IDXGIOutputDuplication* dupl = nullptr;
+                HRESULT hd = E_NOINTERFACE;
+                if (SUCCEEDED(hq) && output1) {
+                    hd = output1->DuplicateOutput(m_device, &dupl);
+                    output1->Release();
+                }
+
+                output->Release();
+
+                if (SUCCEEDED(hd) && dupl) {
+                    m_dupl = dupl;
+                    m_which = QStringLiteral("adapter #%1 output #%2")
+                                  .arg(ai).arg(oi);
+                    h264Log(QStringLiteral("dxgi: using %1").arg(m_which));
+                    factory->Release();
+                    return true;
+                }
+
+                h264Log(QStringLiteral("dxgi: adapter #%1 output #%2 "
+                                       "DuplicateOutput failed (%3)")
+                        .arg(ai).arg(oi).arg(hrStr(hd)));
+            }
             adapter->Release();
-            release();
-            return false;
         }
+        factory->Release();
 
-        IDXGIOutput1* output1 = nullptr;
-        if (FAILED(output->QueryInterface(IID_PPV_ARGS(&output1))) || !output1) {
-            m_err = QStringLiteral("output is not IDXGIOutput1");
-            output->Release();
-            adapter->Release();
-            release();
-            return false;
-        }
-
-        const HRESULT hrDupl = output1->DuplicateOutput(m_device, &m_dupl);
-        output1->Release();
-        output->Release();
-        adapter->Release();
-
-        if (FAILED(hrDupl) || !m_dupl) {
-            m_err = QStringLiteral("DuplicateOutput failed");
-            release();
-            return false;
-        }
-
-        return true;
+        m_err = QStringLiteral("no output supports duplication");
+        release();
+        return false;
     }
 
     // 抓最新一帧；失败返回 false（调用方负责退回 grabWindow）
@@ -149,6 +169,11 @@ public:
 
         if (FAILED(hr) || !res) {
             if (res) res->Release();
+            if (!m_firstGrabLogged) {
+                m_firstGrabLogged = true;
+                m_err = QStringLiteral("AcquireNextFrame failed (%1)").arg(hrStr(hr));
+                h264Log(QStringLiteral("dxgi: %1").arg(m_err));
+            }
             return false;
         }
 
@@ -234,6 +259,7 @@ public:
     }
 
     QString lastError() const { return m_err; }
+    QString used()      const { return m_which; }
 
 private:
     void releaseStaging()
@@ -252,7 +278,9 @@ private:
     quint32                 m_stageH   = 0;
     DXGI_FORMAT             m_stageFmt = DXGI_FORMAT_UNKNOWN;
     QString                 m_err;
+    QString                 m_which;
     bool                    m_coInit   = false;
+    bool                    m_firstGrabLogged = false;
 };
 
 #endif // Q_OS_WIN
@@ -493,7 +521,8 @@ void H264StreamServer::captureAndEncode()
     if (!s_dxgiTried) {
         s_dxgiTried = true;
         if (s_dxgi.init()) {
-            h264Log(QStringLiteral("dxgi: desktop duplication ready"));
+            h264Log(QStringLiteral("dxgi: desktop duplication ready (%1)")
+                    .arg(s_dxgi.used()));
         } else {
             s_dxgiDead = true;
             h264Log(QStringLiteral("dxgi: init failed (%1) -> grabWindow")
@@ -520,7 +549,8 @@ void H264StreamServer::captureAndEncode()
                         .arg(s_dxgiReinits));
                 if (!s_dxgi.init()) {
                     s_dxgiDead = true;
-                    h264Log(QStringLiteral("dxgi: reinit failed -> grabWindow"));
+                    h264Log(QStringLiteral("dxgi: reinit failed (%1) -> grabWindow")
+                            .arg(s_dxgi.lastError()));
                 }
             } else {
                 s_dxgiDead = true;
