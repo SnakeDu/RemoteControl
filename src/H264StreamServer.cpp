@@ -12,6 +12,14 @@
 #include <QScreen>
 #include <QTextStream>
 #include <QtEndian>
+#include <cstring>
+
+#ifdef Q_OS_WIN
+#include <d3d11.h>
+#include <dxgi1_4.h>
+#pragma comment(lib, "d3d11.lib")
+#pragma comment(lib, "dxgi.lib")
+#endif
 
 // ---------------------------------------------------------------------------
 // 封包格式：4 bytes big-endian 长度 + payload
@@ -43,6 +51,189 @@ static void h264Log(const QString& msg)
         out.flush();
     }
 }
+
+// ---------------------------------------------------------------------------
+// DXGI Desktop Duplication 截屏：GPU 直接拿画面，4K 也能 60 FPS
+// （grabWindow 走 GDI，4K 一次要 100ms，是掉帧的根源）
+// ---------------------------------------------------------------------------
+#ifdef Q_OS_WIN
+
+class DxgiScreenCapturer
+{
+public:
+    DxgiScreenCapturer() = default;
+    ~DxgiScreenCapturer()
+    {
+        release();
+        if (m_coInit) CoUninitialize();
+    }
+
+    bool init()
+    {
+        release();
+
+        HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        m_coInit = SUCCEEDED(hr);
+        if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) {
+            m_err = QStringLiteral("CoInitializeEx failed");
+            return false;
+        }
+
+        hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
+                               nullptr, 0, D3D11_SDK_VERSION,
+                               &m_device, nullptr, &m_context);
+        if (FAILED(hr) || !m_device || !m_context) {
+            m_err = QStringLiteral("D3D11CreateDevice failed");
+            release();
+            return false;
+        }
+
+        IDXGIAdapter* adapter = nullptr;
+        if (FAILED(m_device->QueryInterface(IID_PPV_ARGS(&adapter))) || !adapter) {
+            m_err = QStringLiteral("no DXGI adapter");
+            release();
+            return false;
+        }
+
+        IDXGIOutput* output = nullptr;
+        if (FAILED(adapter->EnumOutputs(0, &output)) || !output) {
+            m_err = QStringLiteral("EnumOutputs(0) failed");
+            adapter->Release();
+            release();
+            return false;
+        }
+
+        IDXGIOutput1* output1 = nullptr;
+        if (FAILED(output->QueryInterface(IID_PPV_ARGS(&output1))) || !output1) {
+            m_err = QStringLiteral("output is not IDXGIOutput1");
+            output->Release();
+            adapter->Release();
+            release();
+            return false;
+        }
+
+        const HRESULT hrDupl = output1->CreateOutputDuplication(&m_dupl);
+        output1->Release();
+        output->Release();
+        adapter->Release();
+
+        if (FAILED(hrDupl) || !m_dupl) {
+            m_err = QStringLiteral("CreateOutputDuplication failed");
+            release();
+            return false;
+        }
+
+        if (FAILED(m_dupl->GetDesc(&m_desc))) {
+            m_err = QStringLiteral("GetDesc failed");
+            release();
+            return false;
+        }
+
+        if (m_desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM
+            && m_desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM) {
+            m_err = QStringLiteral("unsupported desktop format");
+            release();
+            return false;
+        }
+
+        D3D11_TEXTURE2D_DESC tdesc = {};
+        tdesc.Width            = m_desc.Width;
+        tdesc.Height           = m_desc.Height;
+        tdesc.MipLevels        = 1;
+        tdesc.ArraySize        = 1;
+        tdesc.Format           = m_desc.Format;
+        tdesc.SampleDesc.Count = 1;
+        tdesc.Usage            = D3D11_USAGE_STAGING;
+        tdesc.CPUAccessFlags   = D3D11_CPU_ACCESS_READ;
+        tdesc.BindFlags        = D3D11_BIND_SHADER_RESOURCE;
+
+        if (FAILED(m_device->CreateTexture2D(&tdesc, nullptr, &m_staging))
+            || !m_staging) {
+            m_err = QStringLiteral("staging texture failed");
+            release();
+            return false;
+        }
+
+        return true;
+    }
+
+    // 抓最新一帧；失败返回 false（调用方负责退回 grabWindow）
+    bool grab(QImage* out)
+    {
+        if (!out || !m_dupl) return false;
+
+        IDXGIResource* res = nullptr;
+        DXGI_OUTDUPL_FRAME_INFO info = {};
+
+        HRESULT hr = m_dupl->AcNextFrame(8, &info, &res);
+        int tries = 0;
+        while (FAILED(hr) && tries < 3
+               && (hr == DXGI_ERROR_WAIT_TIMEOUT || hr == DXGI_ERROR_MORE_DATA)) {
+            if (res) { res->Release(); res = nullptr; }
+            hr = m_dupl->AcNextFrame(0, &info, &res);
+            ++tries;
+        }
+
+        if (FAILED(hr) || !res) {
+            if (res) res->Release();
+            return false;
+        }
+
+        ID3D11Texture2D* frame = nullptr;
+        const HRESULT hrQ = res->QueryInterface(IID_PPV_ARGS(&frame));
+        res->Release();
+        if (FAILED(hrQ) || !frame) return false;
+
+        m_context->CopyResource(m_staging, frame);
+        frame->Release();
+
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        if (FAILED(m_context->Map(m_staging, 0, D3D11_MAP_READ, 0, &mapped))) {
+            return false;
+        }
+
+        const int w = int(m_desc.Width);
+        const int h = int(m_desc.Height);
+        const QImage::Format fmt = (m_desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM)
+                                   ? QImage::Format_ARGB32
+                                   : QImage::Format_RGBA8888;
+
+        QImage img(w, h, fmt);
+        const int lineBytes = w * 4;
+        for (int y = 0; y < h; ++y) {
+            memcpy(img.scanLine(y),
+                   static_cast<const char*>(mapped.pData) + y * mapped.RowPitch,
+                   size_t(lineBytes));
+        }
+
+        m_context->Unmap(m_staging, 0);
+        *out = img;
+        return true;
+    }
+
+    void release()
+    {
+        if (m_dupl)    { m_dupl->Release();    m_dupl = nullptr; }
+        if (m_staging) { m_staging->Release(); m_staging = nullptr; }
+        if (m_context) { m_context->Release(); m_context = nullptr; }
+        if (m_device)  { m_device->Release();  m_device = nullptr; }
+    }
+
+    quint32 desktopWidth()  const { return m_desc.Width; }
+    quint32 desktopHeight() const { return m_desc.Height; }
+    QString lastError()     const { return m_err; }
+
+private:
+    ID3D11Device*           m_device  = nullptr;
+    ID3D11DeviceContext*    m_context = nullptr;
+    IDXGIOutputDuplication* m_dupl    = nullptr;
+    ID3D11Texture2D*        m_staging = nullptr;
+    DXGI_OUTDUPL_DESC       m_desc    = {};
+    QString                 m_err;
+    bool                    m_coInit  = false;
+};
+
+#endif // Q_OS_WIN
 
 // ---------------------------------------------------------------------------
 // 目标解析度：长边上限 3840（4K），且必须是偶数（yuv420p 要求）
@@ -267,37 +458,88 @@ void H264StreamServer::captureAndEncode()
     QScreen* screen = QGuiApplication::primaryScreen();
     if (!screen) return;
 
-    QPixmap pix = screen->grabWindow(0);
-    if (pix.isNull()) return;
+    // -------------------------------------------------------------------------
+    // 截屏：优先 DXGI 桌面复制（GPU 直出），失败自动退回 grabWindow
+    // -------------------------------------------------------------------------
+#ifdef Q_OS_WIN
+    static DxgiScreenCapturer s_dxgi;
+    static bool s_dxgiTried    = false;
+    static bool s_dxgiDead     = false;
+    static int  s_dxgiFails    = 0;
+    static int  s_dxgiReinits  = 0;
 
-    QImage img = pix.toImage();
-    if (img.isNull()) return;
+    if (!s_dxgiTried) {
+        s_dxgiTried = true;
+        if (s_dxgi.init()) {
+            h264Log(QStringLiteral("dxgi: desktop duplication ready (%1x%2)")
+                    .arg(s_dxgi.desktopWidth()).arg(s_dxgi.desktopHeight()));
+        } else {
+            s_dxgiDead = true;
+            h264Log(QStringLiteral("dxgi: init failed (%1) -> grabWindow")
+                    .arg(s_dxgi.lastError()));
+        }
+    }
+#endif
+
+    QImage img;
+    bool grabbed = false;
+
+#ifdef Q_OS_WIN
+    if (!s_dxgiDead) {
+        if (s_dxgi.grab(&img)) {
+            grabbed = true;
+            s_dxgiFails = 0;
+        } else if (++s_dxgiFails >= 30) {
+            // 连续失败：先尝试重建（锁屏/分辨率切换会让复制通道失效），
+            // 重建也救不回来才永久退回 grabWindow
+            s_dxgiFails = 0;
+            ++s_dxgiReinits;
+            if (s_dxgiReinits <= 3) {
+                h264Log(QStringLiteral("dxgi: reinitializing (#%1)...")
+                        .arg(s_dxgiReinits));
+                if (!s_dxgi.init()) {
+                    s_dxgiDead = true;
+                    h264Log(QStringLiteral("dxgi: reinit failed -> grabWindow"));
+                }
+            } else {
+                s_dxgiDead = true;
+                h264Log(QStringLiteral("dxgi: giving up -> grabWindow"));
+            }
+        }
+    }
+#endif
+
+    if (!grabbed) {
+        QPixmap pix = screen->grabWindow(0);
+        if (pix.isNull()) return;
+        img = pix.toImage();
+        if (img.isNull()) return;
+    }
 
     const qint64 grabMs = total.elapsed();          // ← 计时点 1：抓画面
 
-    // --- 诊断：记录第一次擷取的实际尺寸 ---
+    // --- 诊断：记录第一次擷取的方式与尺寸 ---
     static bool s_diagLogged = false;
     if (!s_diagLogged) {
         s_diagLogged = true;
-        h264Log(QStringLiteral("capture: grabWindow=%1x%2 pixDpr=%3 screenDpr=%4")
+        h264Log(QStringLiteral("capture: %1 %2x%3 (dpr=%4)")
+                .arg(grabbed ? QStringLiteral("dxgi")
+                             : QStringLiteral("grabWindow"))
                 .arg(img.width()).arg(img.height())
-                .arg(pix.devicePixelRatio())
                 .arg(screen->devicePixelRatio()));
     }
 
     // --- 目标解析度：以「实体解析度」为基准 ---
     QSize target = computeTargetSize(physicalSize(screen));
 
-    // 防护：若 grabWindow 只给逻辑像素（图比目标小），
-    // 硬放大不会增加细节只会更糊 → 退回实际拿到的尺寸
+    // 防护：若拿到的图比目标小，硬放大只会更糊 → 退回实际拿到的尺寸
     if (img.width() < target.width() || img.height() < target.height()) {
         static bool s_warned = false;
         if (!s_warned) {
             s_warned = true;
             const QSize fb = computeTargetSize(img.size());
-            h264Log(QStringLiteral("WARNING: grabWindow only returned %1x%2 "
-                                   "(logical pixels), cannot reach %3x%4 - "
-                                   "falling back to %5x%6")
+            h264Log(QStringLiteral("WARNING: capture only returned %1x%2, "
+                                   "cannot reach %3x%4 - falling back to %5x%6")
                     .arg(img.width()).arg(img.height())
                     .arg(target.width()).arg(target.height())
                     .arg(fb.width()).arg(fb.height()));
