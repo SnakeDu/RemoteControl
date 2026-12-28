@@ -4,6 +4,7 @@
 
 #include <QAbstractSocket>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QGuiApplication>
 #include <QImage>
@@ -260,6 +261,9 @@ void H264StreamServer::captureAndEncode()
 {
     if (m_clients.isEmpty()) return;
 
+    QElapsedTimer total;
+    total.start();
+
     QScreen* screen = QGuiApplication::primaryScreen();
     if (!screen) return;
 
@@ -268,6 +272,8 @@ void H264StreamServer::captureAndEncode()
 
     QImage img = pix.toImage();
     if (img.isNull()) return;
+
+    const qint64 grabMs = total.elapsed();          // ← 计时点 1：抓画面
 
     // --- 诊断：记录第一次擷取的实际尺寸 ---
     static bool s_diagLogged = false;
@@ -282,8 +288,6 @@ void H264StreamServer::captureAndEncode()
     // --- 目标解析度：以「实体解析度」为基准 ---
     QSize target = computeTargetSize(physicalSize(screen));
 
-    // 防护：若 grabWindow 只给逻辑像素（图比目标小），
-    // 硬放大不会增加细节只会更糊 → 退回实际拿到的尺寸
     // 防护：若 grabWindow 只给逻辑像素（图比目标小），
     // 硬放大不会增加细节只会更糊 → 退回实际拿到的尺寸
     if (img.width() < target.width() || img.height() < target.height()) {
@@ -304,6 +308,8 @@ void H264StreamServer::captureAndEncode()
     if (img.size() != target) {
         img = img.scaled(target, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     }
+
+    const qint64 scaleMs = total.elapsed() - grabMs;   // ← 计时点 2：缩放
 
     if (!m_encoder) return;
 
@@ -329,6 +335,8 @@ void H264StreamServer::captureAndEncode()
         return;
     }
 
+    const qint64 encodeMs = total.elapsed() - grabMs - scaleMs;  // ← 计时点 3：编码
+
     // 空 payload = 编码器还在缓冲，正常现象
     if (payload.isEmpty()) return;
 
@@ -339,4 +347,39 @@ void H264StreamServer::captureAndEncode()
 
     m_errorReported = false;
     sendToClients(payload);
+
+    const qint64 sendMs = total.elapsed() - grabMs - scaleMs - encodeMs;  // ← 计时点 4：发送
+
+    // -------------------------------------------------------------------------
+    // 统计：每 60 帧写一行，看瓶颈在哪
+    // -------------------------------------------------------------------------
+    static qint64 s_frames = 0;
+    static qint64 s_grab = 0, s_scale = 0, s_encode = 0, s_send = 0, s_total = 0;
+    static QElapsedTimer s_wall;
+    static int s_wallFrames = 0;
+
+    if (!s_wall.isValid()) s_wall.start();
+
+    ++s_frames;
+    ++s_wallFrames;
+    s_grab   += grabMs;
+    s_scale  += scaleMs;
+    s_encode += encodeMs;
+    s_send   += sendMs;
+    s_total  += total.elapsed();
+
+    if (s_frames % 60 == 0) {
+        const double wallSec = s_wall.restart() / 1000.0;
+        const double fps     = s_wallFrames / wallSec;
+        h264Log(QStringLiteral("stats: fps=%1 avg grab=%2ms scale=%3ms "
+                               "encode=%4ms send=%5ms total=%6ms")
+                .arg(fps, 0, 'f', 1)
+                .arg(s_grab   / 60)
+                .arg(s_scale  / 60)
+                .arg(s_encode / 60)
+                .arg(s_send   / 60)
+                .arg(s_total  / 60));
+        s_grab = s_scale = s_encode = s_send = s_total = 0;
+        s_wallFrames = 0;
+    }
 }
