@@ -83,19 +83,21 @@ public:
         release();
         m_firstGrabLogged = false;
 
+        // --- 诊断：程式跑在哪个工作阶段？console = 本机实体登录 ---
+        {
+            DWORD mySession = 0;
+            ProcessIdToSessionId(GetCurrentProcessId(), &mySession);
+            const DWORD console = WTSGetActiveConsoleSessionId();
+            h264Log(QStringLiteral("dxgi: session mine=%1 console=%2%3")
+                    .arg(mySession).arg(console)
+                    .arg(mySession == console ? QString()
+                                              : QStringLiteral("  <-- MISMATCH!")));
+        }
+
         HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         m_coInit = SUCCEEDED(hr);
         if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) {
             m_err = QStringLiteral("CoInitializeEx failed (%1)").arg(hrStr(hr));
-            return false;
-        }
-
-        hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0,
-                               nullptr, 0, D3D11_SDK_VERSION,
-                               &m_device, nullptr, &m_context);
-        if (FAILED(hr) || !m_device || !m_context) {
-            m_err = QStringLiteral("D3D11CreateDevice failed (%1)").arg(hrStr(hr));
-            release();
             return false;
         }
 
@@ -107,10 +109,36 @@ public:
             return false;
         }
 
-        // 遍历所有适配器 x 所有输出，第一个能开桌面复制的就是它
+        // 遍历所有显卡 x 所有输出
         for (UINT ai = 0; ; ++ai) {
             IDXGIAdapter* adapter = nullptr;
             if (FAILED(factory->EnumAdapters(ai, &adapter))) break;
+
+            // 记录显卡名称（确认是 NVIDIA 还是「微软基本转译器」）
+            DXGI_ADAPTER_DESC adesc = {};
+            QString desc = QStringLiteral("?");
+            if (SUCCEEDED(adapter->GetDesc(&adesc))) {
+                desc = QString::fromWCharArray(adesc.Description);
+                h264Log(QStringLiteral("dxgi: adapter #%1 = \"%2\" (vendor=0x%3)")
+                        .arg(ai).arg(desc)
+                        .arg(adesc.VendorId, 4, 16, QLatin1Char('0')));
+            }
+
+            // ★ 明确在这张卡上建 D3D11 装置（确保装置与复制输出同卡）
+            ID3D11Device* dev = nullptr;
+            ID3D11DeviceContext* ctx = nullptr;
+            const HRESULT hd = D3D11CreateDevice(
+                adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0,
+                nullptr, 0, D3D11_SDK_VERSION, &dev, nullptr, &ctx);
+            if (FAILED(hd) || !dev || !ctx) {
+                h264Log(QStringLiteral("dxgi: D3D11CreateDevice on adapter #%1 "
+                                       "failed (%2)")
+                        .arg(ai).arg(hrStr(hd)));
+                if (dev) dev->Release();
+                if (ctx) ctx->Release();
+                adapter->Release();
+                continue;
+            }
 
             for (UINT oi = 0; ; ++oi) {
                 IDXGIOutput* output = nullptr;
@@ -120,18 +148,22 @@ public:
                 const HRESULT hq = output->QueryInterface(IID_PPV_ARGS(&output1));
 
                 IDXGIOutputDuplication* dupl = nullptr;
-                HRESULT hd = E_NOINTERFACE;
+                HRESULT hu = E_NOINTERFACE;
                 if (SUCCEEDED(hq) && output1) {
-                    hd = output1->DuplicateOutput(m_device, &dupl);
+                    hu = output1->DuplicateOutput(dev, &dupl);
                     output1->Release();
                 }
 
                 output->Release();
 
-                if (SUCCEEDED(hd) && dupl) {
-                    m_dupl = dupl;
-                    m_which = QStringLiteral("adapter #%1 output #%2")
-                                  .arg(ai).arg(oi);
+                if (SUCCEEDED(hu) && dupl) {
+                    m_dupl    = dupl;
+                    m_device  = dev;
+                    m_context = ctx;
+                    dev = nullptr;               // 所有权转移给成员
+                    ctx = nullptr;
+                    m_which = QStringLiteral("adapter #%1 (%2) output #%3")
+                                  .arg(ai).arg(desc).arg(oi);
                     h264Log(QStringLiteral("dxgi: using %1").arg(m_which));
                     factory->Release();
                     return true;
@@ -139,8 +171,12 @@ public:
 
                 h264Log(QStringLiteral("dxgi: adapter #%1 output #%2 "
                                        "DuplicateOutput failed (%3)")
-                        .arg(ai).arg(oi).arg(hrStr(hd)));
+                        .arg(ai).arg(oi).arg(hrStr(hu)));
             }
+
+            // 这张卡不行，清干净试下一张
+            if (dev) dev->Release();
+            if (ctx) ctx->Release();
             adapter->Release();
         }
         factory->Release();
