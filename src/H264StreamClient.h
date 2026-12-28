@@ -33,6 +33,7 @@ signals:
     void disconnected();
     void connectionFailed(const QString& message);
     void frameReady(const QImage& image);
+    void bytesReceived(qint64 bytes);
 
 private slots:
     void onSocketConnected();
