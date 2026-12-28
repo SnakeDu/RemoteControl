@@ -27,6 +27,8 @@
 #include <QUrl>
 #include <QSysInfo>
 #include <QDateTime>
+#include <QTimer>
+#include <QResizeEvent>
 
 namespace {
 
@@ -238,6 +240,32 @@ QString buildStatusText(const QString& stream, const QString& input)
         .arg(mark(stream), mark(input));
 }
 
+// ---------- 畫質 / 解析度 標籤 ----------
+QString qualityLabel(const QString& key)
+{
+    if (key == QLatin1String("fluent"))  return LanguageManager::tr("fluent");
+    if (key == QLatin1String("clear"))   return LanguageManager::tr("clear");
+    if (key == QLatin1String("custom"))  return LanguageManager::tr("custom");
+    if (key == QLatin1String("extreme")) return QString::fromUtf8("極致");
+    return key;
+}
+
+QString resolutionLabel(const QString& key)
+{
+    if (key == QLatin1String("auto")) return QString::fromUtf8("跟隨主控端");
+    return key;
+}
+
+void applyStatsStyle(QLabel* label, bool hover)
+{
+    if (!label) return;
+    const int alpha = hover ? 153 : 77;   // 60% / 30%
+    label->setStyleSheet(QString::fromUtf8(
+        "QLabel { background: rgba(0, 0, 0, %1); color: #FFFFFF;"
+        " border-radius: 4px; padding: 8px;"
+        " font-size: 12px; }").arg(alpha));
+}
+
 QRect displayedRect(const QLabel* label, int pmW, int pmH)
 {
     const QSize ls = label ? label->size() : QSize();
@@ -309,11 +337,15 @@ void SessionWindow::buildUi()
     m_videoWidget->installEventFilter(this);
     m_videoLabel->installEventFilter(this);
 
+    // ---------- 全螢幕浮動列 ----------
     m_floatBar = new QWidget(m_videoWidget);
-    m_floatBar->setFixedSize(220, 36);
+    m_floatBar->setFixedHeight(36);
     m_floatBar->setStyleSheet(
         "QWidget { background: rgba(0, 0, 0, 160); border-radius: 6px; }"
-        "QPushButton { color: white; background: transparent; border: none; }");
+        "QPushButton { color: white; background: transparent; border: none;"
+        " padding: 4px 8px; }"
+        "QPushButton:hover { background: rgba(255, 255, 255, 40);"
+        " border-radius: 4px; }");
     auto* floatLayout = new QHBoxLayout(m_floatBar);
     floatLayout->setContentsMargins(4, 2, 4, 2);
     floatLayout->setSpacing(4);
@@ -327,8 +359,45 @@ void SessionWindow::buildUi()
     m_floatWindow->setFocusPolicy(Qt::NoFocus);
     connect(m_floatWindow, &QPushButton::clicked, this, &SessionWindow::onWindowClicked);
     floatLayout->addWidget(m_floatWindow);
-    m_floatBar->hide();
 
+    m_floatMenu = new QPushButton(QString::fromUtf8("⋯"), m_floatBar);
+    m_floatMenu->setFocusPolicy(Qt::NoFocus);
+    connect(m_floatMenu, &QPushButton::clicked, this, [this]() {
+        auto* menu = new QMenu(this);
+        menu->setAttribute(Qt::WA_DeleteOnClose);
+        menu->addAction(LanguageManager::tr("exit_connection"), this, &SessionWindow::onExitClicked);
+        menu->addSeparator();
+        menu->addAction(LanguageManager::tr("window"), this, &SessionWindow::onWindowClicked);
+        menu->addAction(LanguageManager::tr("fullscreen"), this, &SessionWindow::onFullscreenClicked);
+        menu->addSeparator();
+        menu->addAction(LanguageManager::tr("resolution"), this, &SessionWindow::onResolutionClicked);
+        menu->addAction(LanguageManager::tr("fps"), this, &SessionWindow::onFpsClicked);
+        menu->addAction(LanguageManager::tr("quality"), this, &SessionWindow::onQualityClicked);
+        menu->addSeparator();
+        menu->addAction(LanguageManager::tr("file_transfer"), this, &SessionWindow::onFileTransferClicked);
+        menu->addAction(LanguageManager::tr("clipboard"), this, &SessionWindow::onClipboardClicked);
+        menu->addAction(LanguageManager::tr("audio"), this, &SessionWindow::onAudioClicked);
+        if (m_floatMenu) {
+            menu->popup(m_floatMenu->mapToGlobal(QPoint(0, m_floatMenu->height())));
+        }
+        if (m_videoLabel) m_videoLabel->setFocus();
+    });
+    floatLayout->addWidget(m_floatMenu);
+
+    m_floatBar->adjustSize();
+
+    // ---------- 自動隱藏計時器 ----------
+    m_floatBarTimer = new QTimer(this);
+    m_floatBarTimer->setSingleShot(true);
+    m_floatBarTimer->setInterval(2500);
+    connect(m_floatBarTimer, &QTimer::timeout, this, [this]() {
+        setFloatBarVisible(false);
+    });
+
+    // ---------- StatsOverlay ----------
+    buildStatsOverlay();
+
+    // ---------- 下方資訊列 ----------
     m_statusLabel = new QLabel(central);
     m_statusLabel->setAlignment(Qt::AlignCenter);
     layout->addWidget(m_statusLabel);
@@ -338,6 +407,7 @@ void SessionWindow::buildUi()
     m_infoLabel->setStyleSheet("color: #666; padding: 4px;");
     layout->addWidget(m_infoLabel);
 
+    // ---------- 工具列 ----------
     m_menuBar = addToolBar("SessionMenu");
     m_menuBar->setMovable(false);
     m_menuBar->setFloatable(false);
@@ -361,6 +431,7 @@ void SessionWindow::buildUi()
     menuBtn->setFocusPolicy(Qt::NoFocus);
     connect(menuBtn, &QPushButton::clicked, this, [this, menuBtn]() {
         auto* menu = new QMenu(this);
+        menu->setAttribute(Qt::WA_DeleteOnClose);
         menu->addAction(LanguageManager::tr("exit_connection"), this, &SessionWindow::onExitClicked);
         menu->addSeparator();
         menu->addAction(LanguageManager::tr("window"), this, &SessionWindow::onWindowClicked);
@@ -380,6 +451,7 @@ void SessionWindow::buildUi()
 
     setProperty("streamState", QString());
     setProperty("inputState", QString());
+    setProperty("streamError", QString());
     setProperty("lastMoveMs", qint64(0));
     setProperty("skipNextRelease", false);
     setProperty("lastPmW", 0);
@@ -388,9 +460,128 @@ void SessionWindow::buildUi()
     refreshStatusText();
 }
 
+void SessionWindow::buildStatsOverlay()
+{
+    if (!m_videoWidget) return;
+
+    m_statsLabel = new QLabel(m_videoWidget);
+    m_statsLabel->setText(QString());
+    m_statsLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    m_statsLabel->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+    m_statsLabel->setMargin(8);
+    applyStatsStyle(m_statsLabel, false);
+    m_statsLabel->setText(statsText());
+    m_statsLabel->adjustSize();
+    layoutStatsOverlay();
+
+    m_statsTimer = new QTimer(this);
+    m_statsTimer->setInterval(500);
+    connect(m_statsTimer, &QTimer::timeout, this, &SessionWindow::refreshStatsOverlay);
+    m_statsTimer->start();
+}
+
+void SessionWindow::layoutStatsOverlay()
+{
+    if (!m_statsLabel || !m_videoWidget) return;
+
+    m_statsLabel->adjustSize();
+
+    const int margin = 12;
+    const int w = m_videoWidget->width();
+    const int h = m_videoWidget->height();
+
+    const int x = qMax(margin, w - m_statsLabel->width() - margin);
+    const int y = qMax(margin, h - m_statsLabel->height() - margin);
+
+    m_statsLabel->move(x, y);
+    m_statsLabel->raise();
+    m_statsLabel->show();
+}
+
+QString SessionWindow::statsText() const
+{
+    QString actual;
+    if (m_actualSize.isValid() && !m_actualSize.isEmpty()) {
+        actual = QString("%1x%2").arg(m_actualSize.width()).arg(m_actualSize.height());
+    } else {
+        actual = QStringLiteral("--");
+    }
+
+    const QString req = resolutionLabel(m_resolution);
+    const QString qLabel = qualityLabel(m_quality);
+
+    return QString::fromUtf8("JPEG   %1 → %2\n"
+                             "%3\n"
+                             "%4 fps   %5 %6 --\n"
+                             "%7 Mbps")
+        .arg(actual, req)
+        .arg(qLabel)
+        .arg(m_shownFps, 0, 'f', 1)
+        .arg(QString::fromUtf8("延遲"))
+        .arg(m_shownDecodeMs, 0, 'f', 1)
+        .arg(m_shownMbps, 0, 'f', 1);
+}
+
+void SessionWindow::refreshStatsOverlay()
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+
+    // 清掉 1 秒以外的旧数据
+    while (!m_statWindow.isEmpty() && now - m_statWindow.first().tMs > 1000) {
+        m_statWindow.removeFirst();
+    }
+    // 防止异常情况下无限增长
+    while (m_statWindow.size() > 600) {
+        m_statWindow.removeFirst();
+    }
+
+    const int n = m_statWindow.size();
+
+    if (n <= 0) {
+        m_shownFps = 0.0;
+        m_shownMbps = 0.0;
+        m_shownDecodeMs = 0.0;
+    } else {
+        qint64 bytes = 0;
+        qint64 decodeSum = 0;
+        int decodeCount = 0;
+        for (const FrameStat& s : m_statWindow) {
+            bytes += s.bytes;
+            if (s.decodeMs > 0) {
+                decodeSum += s.decodeMs;
+                ++decodeCount;
+            }
+        }
+
+        double span = 1.0;
+        if (n >= 2) {
+            span = double(m_statWindow.last().tMs - m_statWindow.first().tMs) / 1000.0;
+            if (span < 0.05) span = 0.05;
+        }
+
+        m_shownFps = double(n) / span;
+        m_shownMbps = (double(bytes) * 8.0) / (span * 1000000.0);
+        m_shownDecodeMs = decodeCount > 0
+                        ? double(decodeSum) / double(decodeCount)
+                        : 0.0;
+    }
+
+    if (m_statsLabel) {
+        m_statsLabel->setText(statsText());
+        layoutStatsOverlay();
+    }
+}
+
 void SessionWindow::refreshStatusText()
 {
     if (!m_statusLabel) return;
+
+    const QString err = property("streamError").toString();
+    if (!err.isEmpty()) {
+        m_statusLabel->setText(err);
+        return;
+    }
+
     const QString s = property("streamState").toString();
     const QString i = property("inputState").toString();
     m_statusLabel->setText(buildStatusText(s, i));
@@ -403,20 +594,32 @@ void SessionWindow::applyLanguage()
     if (m_btnFullscreen) m_btnFullscreen->setText(LanguageManager::tr("fullscreen"));
     if (m_floatDisconnect) m_floatDisconnect->setText(LanguageManager::tr("disconnect"));
     if (m_floatWindow) m_floatWindow->setText(LanguageManager::tr("window"));
+    if (m_floatBar) m_floatBar->adjustSize();
+
     if (m_infoLabel) {
         m_infoLabel->setText(QString("%1 • %2 • %3 • %4")
-            .arg(m_resolution)
+            .arg(resolutionLabel(m_resolution))
             .arg(QString::number(m_fps))
-            .arg(m_quality)
+            .arg(qualityLabel(m_quality))
             .arg(m_host.encoder));
     }
+
     refreshStatusText();
+
+    if (m_statsLabel) {
+        m_statsLabel->setText(statsText());
+        layoutStatsOverlay();
+    }
+
     updateFloatBar();
 }
 
 void SessionWindow::setFullscreen(bool value)
 {
+    if (m_fullscreen == value) return;
+
     m_fullscreen = value;
+
     if (m_fullscreen) {
         setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
         showFullScreen();
@@ -424,9 +627,25 @@ void SessionWindow::setFullscreen(bool value)
         setWindowFlags(Qt::Window);
         showNormal();
     }
+
+    applyFullscreenLayout();
     applyLanguage();
+
     if (m_videoLabel) {
         m_videoLabel->setFocus();
+    }
+}
+
+void SessionWindow::applyFullscreenLayout()
+{
+    if (m_menuBar)      m_menuBar->setVisible(!m_fullscreen);
+    if (m_statusLabel)  m_statusLabel->setVisible(!m_fullscreen);
+    if (m_infoLabel)    m_infoLabel->setVisible(!m_fullscreen);
+
+    if (m_fullscreen) {
+        updateFloatBar();
+    } else {
+        setFloatBarVisible(false);
     }
 }
 
@@ -499,40 +718,80 @@ void SessionWindow::onWindowClicked()
 
 void SessionWindow::onResolutionClicked()
 {
-    QStringList items = {"3840x2160", "2560x1440", "1920x1080", "1280x720"};
-    int current = items.indexOf(m_resolution);
-    if (current < 0) current = 2;
+    QStringList items = {
+        resolutionLabel("auto"),
+        "3840x2160",
+        "2560x1440",
+        "1920x1080",
+        "1280x720"
+    };
+    QStringList keys = {
+        "auto",
+        "3840x2160",
+        "2560x1440",
+        "1920x1080",
+        "1280x720"
+    };
+    int current = keys.indexOf(m_resolution);
+    if (current < 0) current = 0;
+
     bool ok = false;
     QString value = QInputDialog::getItem(this, LanguageManager::tr("resolution"),
         LanguageManager::tr("resolution"), items, current, false, &ok);
-    if (ok && !value.isEmpty()) setResolution(value);
+    if (ok && !value.isEmpty()) {
+        const int idx = items.indexOf(value);
+        if (idx >= 0) setResolution(keys.at(idx));
+    }
 }
 
 void SessionWindow::onFpsClicked()
 {
-    QStringList items = {"15", "30", "60", "120"};
+    QStringList items = {"30", "60", "120", "144"};
     int current = items.indexOf(QString::number(m_fps));
-    if (current < 0) current = 1;
+    if (current < 0) current = 0;
+
     bool ok = false;
     QString value = QInputDialog::getItem(this, LanguageManager::tr("fps"),
         LanguageManager::tr("fps"), items, current, false, &ok);
-    if (ok && !value.isEmpty()) setFps(value.toInt());
+    if (ok && !value.isEmpty()) {
+        const int idx = items.indexOf(value);
+        if (idx >= 0) setFps(items.at(idx).toInt());
+    }
 }
 
 void SessionWindow::onQualityClicked()
 {
-    QStringList items = {LanguageManager::tr("fluent"),
-                         LanguageManager::tr("clear"),
-                         LanguageManager::tr("custom")};
-    QStringList keys = {"fluent", "clear", "custom"};
+    QStringList items = {
+        LanguageManager::tr("fluent"),
+        LanguageManager::tr("clear"),
+        QString::fromUtf8("極致"),
+        LanguageManager::tr("custom")
+    };
+    QStringList keys = {"fluent", "clear", "extreme", "custom"};
+
     int current = keys.indexOf(m_quality);
     if (current < 0) current = 1;
+
     bool ok = false;
     QString value = QInputDialog::getItem(this, LanguageManager::tr("quality"),
         LanguageManager::tr("quality"), items, current, false, &ok);
     if (ok && !value.isEmpty()) {
-        int idx = items.indexOf(value);
-        if (idx >= 0) setQuality(keys.at(idx));
+        const int idx = items.indexOf(value);
+        if (idx < 0) return;
+        const QString key = keys.at(idx);
+
+        // 前三档是预设，自动套用解析度 + FPS；自定义档不动
+        if (key == QLatin1String("fluent")) {
+            setFps(30);
+            setResolution(QStringLiteral("1280x720"));
+        } else if (key == QLatin1String("clear")) {
+            setFps(30);
+            setResolution(QStringLiteral("1920x1080"));
+        } else if (key == QLatin1String("extreme")) {
+            setFps(60);
+            setResolution(QStringLiteral("2560x1440"));
+        }
+        setQuality(key);
     }
 }
 
@@ -558,6 +817,9 @@ void SessionWindow::startStream()
 {
     m_client = new StreamClient(this);
     m_client->setFps(m_fps);
+
+    connect(m_client, &StreamClient::frameBytesReceived,
+            this, &SessionWindow::onFrameBytesReceived);
     connect(m_client, &StreamClient::frameReceived,
             this, &SessionWindow::onFrameReceived);
     connect(m_client, &StreamClient::connected,
@@ -566,6 +828,7 @@ void SessionWindow::startStream()
             this, &SessionWindow::onStreamDisconnected);
     connect(m_client, &StreamClient::errorOccurred,
             this, &SessionWindow::onStreamError);
+
     m_client->connectToHost(m_host.ip);
 }
 
@@ -604,18 +867,41 @@ void SessionWindow::stopInput()
 void SessionWindow::updateFloatBar()
 {
     if (!m_floatBar) return;
-    if (!m_fullscreen) {
+
+    if (!m_fullscreen || !m_floatBarVisible || !m_videoWidget) {
         m_floatBar->hide();
         return;
     }
-    if (!m_videoWidget) return;
-    const int x = qMax(10, m_videoWidget->width() - m_floatBar->width() - 10);
-    m_floatBar->move(x, 10);
+
+    m_floatBar->adjustSize();
+
+    const int margin = 10;
+    const int x = qMax(margin,
+                       m_videoWidget->width() - m_floatBar->width() - margin);
+    m_floatBar->move(x, margin);
     m_floatBar->show();
     m_floatBar->raise();
 }
 
-quint32 SessionWindow::qtKeyToVk(int qtKey) const
+void SessionWindow::setFloatBarVisible(bool show)
+{
+    if (!m_floatBar) return;
+
+    if (!m_fullscreen) show = false;
+
+    if (show) {
+        m_floatBarVisible = true;
+        updateFloatBar();
+        if (m_floatBarTimer) m_floatBarTimer->start();
+        return;
+    }
+
+    m_floatBarVisible = false;
+    m_floatBar->hide();
+    if (m_floatBarTimer) m_floatBarTimer->stop();
+}
+
+void SessionWindow::qtKeyToVk(int qtKey) const
 {
     QtKeyMapping m{};
     if (mapQtKey(qtKey, m) && m.vk != 0) {
@@ -707,6 +993,34 @@ bool SessionWindow::eventFilter(QObject* watched, QEvent* event)
         case QEvent::MouseMove: {
             auto* me = static_cast<QMouseEvent*>(event);
 
+            // 把坐标换算到 m_videoWidget 坐标系
+            QPoint pInWidget = me->position().toPoint();
+            if (watched == m_videoLabel && m_videoLabel && m_videoWidget) {
+                pInWidget = m_videoLabel->mapTo(m_videoWidget, me->position().toPoint());
+            }
+
+            // ---- StatsOverlay 悬停判断（不受节流影响）----
+            if (m_statsLabel && m_statsLabel->isVisible()) {
+                const bool over = m_statsLabel->geometry().contains(pInWidget);
+                if (over != m_statsHovered) {
+                    m_statsHovered = over;
+                    applyStatsStyle(m_statsLabel, over);
+                }
+            } else if (m_statsHovered) {
+                m_statsHovered = false;
+            }
+
+            // ---- 全螢幕顶部感应：浮出浮动列 ----
+            if (m_fullscreen) {
+                if (pInWidget.y() <= 60) {
+                    setFloatBarVisible(true);
+                } else if (m_floatBarVisible && m_floatBarTimer) {
+                    // 滑鼠还在动就续命 2.5 秒
+                    m_floatBarTimer->start();
+                }
+            }
+
+            // ---- 节流后的远端鼠标移动 ----
             const qint64 now = QDateTime::currentMSecsSinceEpoch();
             const qint64 last = property("lastMoveMs").toLongLong();
             if (now - last < 12) {
@@ -775,9 +1089,25 @@ void SessionWindow::keyReleaseEvent(QKeyEvent* event)
     event->accept();
 }
 
+void SessionWindow::resizeEvent(QResizeEvent* event)
+{
+    QMainWindow::resizeEvent(event);
+    layoutStatsOverlay();
+    updateFloatBar();
+}
+
+void SessionWindow::onFrameBytesReceived(qint64 bytes)
+{
+    if (bytes > 0) {
+        m_pendingBytes += bytes;
+    }
+}
+
 void SessionWindow::onFrameReceived(const QImage& frame)
 {
     if (!m_videoLabel || frame.isNull()) return;
+
+    const qint64 t0 = QDateTime::currentMSecsSinceEpoch();
 
     QPixmap pix = QPixmap::fromImage(frame);
     const QSize target = m_videoLabel->size();
@@ -785,8 +1115,26 @@ void SessionWindow::onFrameReceived(const QImage& frame)
         pix = pix.scaled(target, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     }
 
+    const qint64 decodeMs = QDateTime::currentMSecsSinceEpoch() - t0;
+
     setProperty("lastPmW", pix.width());
     setProperty("lastPmH", pix.height());
+
+    m_actualSize = frame.size();
+
+    FrameStat s;
+    s.tMs = t0;
+    s.bytes = m_pendingBytes;
+    s.decodeMs = decodeMs;
+    m_pendingBytes = 0;
+    m_statWindow.append(s);
+
+    // 防止异常情况下无限增长
+    while (m_statWindow.size() > 600) {
+        m_statWindow.removeFirst();
+    }
+
+    m_shownDecodeMs = double(decodeMs);
 
     m_videoLabel->setPixmap(pix);
     updateFloatBar();
@@ -795,6 +1143,7 @@ void SessionWindow::onFrameReceived(const QImage& frame)
 void SessionWindow::onStreamConnected()
 {
     setProperty("streamState", QStringLiteral("connected"));
+    setProperty("streamError", QString());
     refreshStatusText();
 }
 
@@ -806,9 +1155,8 @@ void SessionWindow::onStreamDisconnected()
 
 void SessionWindow::onStreamError(const QString& message)
 {
-    if (m_statusLabel) {
-        m_statusLabel->setText(message);
-    }
+    setProperty("streamError", message);
+    refreshStatusText();
 }
 
 void SessionWindow::onInputConnected()
