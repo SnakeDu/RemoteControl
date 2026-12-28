@@ -55,6 +55,10 @@ static void h264Log(const QString& msg)
 // ---------------------------------------------------------------------------
 // DXGI Desktop Duplication 截屏：GPU 直接拿画面，4K 也能 60 FPS
 // （grabWindow 走 GDI，4K 一次要 100ms，是掉帧的根源）
+//
+// 注意：刻意不调用 IDXGIOutputDuplication::GetDesc（部分 SDK 标头下
+// 会让 MSVC 报 void->HRESULT 错误），改为从抓到的帧纹理读尺寸/格式，
+// 暂存纹理延迟创建，解析度变化时自动重建。
 // ---------------------------------------------------------------------------
 #ifdef Q_OS_WIN
 
@@ -112,7 +116,6 @@ public:
             return false;
         }
 
-        // 正确的方法名是 DuplicateOutput（需要传入 D3D11 device）
         const HRESULT hrDupl = output1->DuplicateOutput(m_device, &m_dupl);
         output1->Release();
         output->Release();
@@ -124,51 +127,17 @@ public:
             return false;
         }
 
-        if (FAILED(m_dupl->GetDesc(&m_desc))) {
-            m_err = QStringLiteral("GetDesc failed");
-            release();
-            return false;
-        }
-
-        // 分辨率 / 像素格式都藏在 ModeDesc 里面
-        const DXGI_FORMAT fmt = m_desc.ModeDesc.Format;
-        if (fmt != DXGI_FORMAT_B8G8R8A8_UNORM
-            && fmt != DXGI_FORMAT_R8G8B8A8_UNORM) {
-            m_err = QStringLiteral("unsupported desktop format");
-            release();
-            return false;
-        }
-
-        D3D11_TEXTURE2D_DESC tdesc = {};
-        tdesc.Width            = m_desc.ModeDesc.Width;
-        tdesc.Height           = m_desc.ModeDesc.Height;
-        tdesc.MipLevels        = 1;
-        tdesc.ArraySize        = 1;
-        tdesc.Format           = fmt;
-        tdesc.SampleDesc.Count = 1;
-        tdesc.Usage            = D3D11_USAGE_STAGING;
-        tdesc.CPUAccessFlags   = D3D11_CPU_ACCESS_READ;
-        tdesc.BindFlags        = D3D11_BIND_SHADER_RESOURCE;
-
-        if (FAILED(m_device->CreateTexture2D(&tdesc, nullptr, &m_staging))
-            || !m_staging) {
-            m_err = QStringLiteral("staging texture failed");
-            release();
-            return false;
-        }
-
         return true;
     }
 
     // 抓最新一帧；失败返回 false（调用方负责退回 grabWindow）
     bool grab(QImage* out)
     {
-        if (!out || !m_dupl) return false;
+        if (!out || !m_dupl || !m_context) return false;
 
         IDXGIResource* res = nullptr;
         DXGI_OUTDUPL_FRAME_INFO info = {};
 
-        // 正确的方法名是 AcquireNextFrame
         HRESULT hr = m_dupl->AcquireNextFrame(8, &info, &res);
         int tries = 0;
         while (FAILED(hr) && tries < 3
@@ -188,6 +157,47 @@ public:
         res->Release();
         if (FAILED(hrQ) || !frame) return false;
 
+        // 从帧纹理本身读尺寸/格式（不依赖 duplication 的 GetDesc）
+        D3D11_TEXTURE2D_DESC fdesc = {};
+        frame->GetDesc(&fdesc);
+
+        const DXGI_FORMAT fmt = fdesc.Format;
+        if (fmt != DXGI_FORMAT_B8G8R8A8_UNORM
+            && fmt != DXGI_FORMAT_R8G8B8A8_UNORM) {
+            frame->Release();
+            m_err = QStringLiteral("unsupported desktop format");
+            return false;
+        }
+
+        // 第一次抓帧 / 解析度或格式变了 -> 重建暂存纹理
+        if (!m_staging || m_stageW != fdesc.Width
+                         || m_stageH != fdesc.Height
+                         || m_stageFmt != fmt) {
+            releaseStaging();
+
+            D3D11_TEXTURE2D_DESC tdesc = {};
+            tdesc.Width            = fdesc.Width;
+            tdesc.Height           = fdesc.Height;
+            tdesc.MipLevels        = 1;
+            tdesc.ArraySize        = 1;
+            tdesc.Format           = fmt;
+            tdesc.SampleDesc.Count = 1;
+            tdesc.Usage            = D3D11_USAGE_STAGING;
+            tdesc.CPUAccessFlags   = D3D11_CPU_ACCESS_READ;
+            tdesc.BindFlags        = D3D11_BIND_SHADER_RESOURCE;
+
+            if (FAILED(m_device->CreateTexture2D(&tdesc, nullptr, &m_staging))
+                || !m_staging) {
+                frame->Release();
+                m_err = QStringLiteral("staging texture failed");
+                return false;
+            }
+
+            m_stageW   = fdesc.Width;
+            m_stageH   = fdesc.Height;
+            m_stageFmt = fmt;
+        }
+
         m_context->CopyResource(m_staging, frame);
         frame->Release();
 
@@ -196,13 +206,13 @@ public:
             return false;
         }
 
-        const int w = int(m_desc.ModeDesc.Width);
-        const int h = int(m_desc.ModeDesc.Height);
-        const QImage::Format fmt = (m_desc.ModeDesc.Format == DXGI_FORMAT_B8G8R8A8_UNORM)
-                                   ? QImage::Format_ARGB32
-                                   : QImage::Format_RGBA8888;
+        const int w = int(m_stageW);
+        const int h = int(m_stageH);
+        const QImage::Format qfmt = (fmt == DXGI_FORMAT_B8G8R8A8_UNORM)
+                                    ? QImage::Format_ARGB32
+                                    : QImage::Format_RGBA8888;
 
-        QImage img(w, h, fmt);
+        QImage img(w, h, qfmt);
         const int lineBytes = w * 4;
         for (int y = 0; y < h; ++y) {
             memcpy(img.scanLine(y),
@@ -217,24 +227,32 @@ public:
 
     void release()
     {
+        releaseStaging();
         if (m_dupl)    { m_dupl->Release();    m_dupl = nullptr; }
-        if (m_staging) { m_staging->Release(); m_staging = nullptr; }
         if (m_context) { m_context->Release(); m_context = nullptr; }
         if (m_device)  { m_device->Release();  m_device = nullptr; }
     }
 
-    quint32 desktopWidth()  const { return m_desc.ModeDesc.Width; }
-    quint32 desktopHeight() const { return m_desc.ModeDesc.Height; }
-    QString lastError()     const { return m_err; }
+    QString lastError() const { return m_err; }
 
 private:
+    void releaseStaging()
+    {
+        if (m_staging) { m_staging->Release(); m_staging = nullptr; }
+        m_stageW = 0;
+        m_stageH = 0;
+        m_stageFmt = DXGI_FORMAT_UNKNOWN;
+    }
+
     ID3D11Device*           m_device  = nullptr;
     ID3D11DeviceContext*    m_context = nullptr;
     IDXGIOutputDuplication* m_dupl    = nullptr;
     ID3D11Texture2D*        m_staging = nullptr;
-    DXGI_OUTDUPL_DESC       m_desc    = {};
+    quint32                 m_stageW   = 0;
+    quint32                 m_stageH   = 0;
+    DXGI_FORMAT             m_stageFmt = DXGI_FORMAT_UNKNOWN;
     QString                 m_err;
-    bool                    m_coInit  = false;
+    bool                    m_coInit   = false;
 };
 
 #endif // Q_OS_WIN
@@ -475,8 +493,7 @@ void H264StreamServer::captureAndEncode()
     if (!s_dxgiTried) {
         s_dxgiTried = true;
         if (s_dxgi.init()) {
-            h264Log(QStringLiteral("dxgi: desktop duplication ready (%1x%2)")
-                    .arg(s_dxgi.desktopWidth()).arg(s_dxgi.desktopHeight()));
+            h264Log(QStringLiteral("dxgi: desktop duplication ready"));
         } else {
             s_dxgiDead = true;
             h264Log(QStringLiteral("dxgi: init failed (%1) -> grabWindow")
