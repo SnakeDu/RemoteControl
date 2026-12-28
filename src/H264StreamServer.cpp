@@ -3,15 +3,17 @@
 #include "EncoderDetector.h"
 
 #include <QAbstractSocket>
+#include <QDir>
+#include <QFile>
 #include <QGuiApplication>
 #include <QImage>
 #include <QPixmap>
 #include <QScreen>
+#include <QTextStream>
 #include <QtEndian>
 
 // ---------------------------------------------------------------------------
 // 封包格式：4 bytes big-endian 长度 + payload
-// （跟 JPEG 路径完全一致，控制端解析器可共用）
 // ---------------------------------------------------------------------------
 static QByteArray makePacket(const QByteArray& payload)
 {
@@ -25,11 +27,28 @@ static QByteArray makePacket(const QByteArray& payload)
 }
 
 // ---------------------------------------------------------------------------
-// 目标解析度：原生解析度，长边上限 2560，且必须是偶数（yuv420p 要求）
+// 诊断日志：写到 %TEMP%\RemoteControl-h264.log
+// ---------------------------------------------------------------------------
+static void h264Log(const QString& msg)
+{
+    static QFile file;
+    if (!file.isOpen()) {
+        file.setFileName(QDir::tempPath() + QStringLiteral("/RemoteControl-h264.log"));
+        file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text);
+    }
+    if (file.isOpen()) {
+        QTextStream out(&file);
+        out << msg << '\n';
+        out.flush();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 目标解析度：长边上限 3840（4K），且必须是偶数（yuv420p 要求）
 // ---------------------------------------------------------------------------
 static QSize computeTargetSize(const QSize& native)
 {
-    static constexpr int kMaxSide = 2560;
+    static constexpr int kMaxSide = 3840;
 
     QSize s = native;
     if (s.width() > kMaxSide || s.height() > kMaxSide) {
@@ -41,6 +60,17 @@ static QSize computeTargetSize(const QSize& native)
     if (w < 2) w = 2;
     if (h < 2) h = 2;
     return QSize(w, h);
+}
+
+// ---------------------------------------------------------------------------
+// 取得实体解析度（screen->size() 在 200% 缩放下只会给逻辑值）
+// ---------------------------------------------------------------------------
+static QSize physicalSize(QScreen* screen)
+{
+    if (!screen) return QSize();
+    const qreal dpr = screen->devicePixelRatio();
+    return QSize(qRound(screen->size().width()  * dpr),
+                 qRound(screen->size().height() * dpr));
 }
 
 // ---------------------------------------------------------------------------
@@ -84,8 +114,18 @@ void H264StreamServer::start()
 
     // 先预设解析度，让启动日志立刻看得到用哪个编码器
     if (QScreen* screen = QGuiApplication::primaryScreen()) {
-        const QSize t = computeTargetSize(screen->size());
+        const QSize phys = physicalSize(screen);
+        const QSize t    = computeTargetSize(phys);
         m_encoder->configure(t.width(), t.height(), m_fps, m_quality);
+
+        h264Log(QStringLiteral("start: screen=%1x%2 dpr=%3 physical=%4x%5 "
+                               "target=%6x%7 fps=%8 quality=%9 encoder=%10")
+                .arg(screen->size().width()).arg(screen->size().height())
+                .arg(screen->devicePixelRatio())
+                .arg(phys.width()).arg(phys.height())
+                .arg(t.width()).arg(t.height())
+                .arg(m_fps).arg(m_quality)
+                .arg(m_encoder->encoderLabel()));
     }
 
     if (!m_timer->isActive()) {
@@ -191,7 +231,6 @@ void H264StreamServer::onClientDisconnected()
     emit clientDisconnected();
 }
 
-// ---------------------------------------------------------------------------
 void H264StreamServer::sendCachedKeyframeTo(QTcpSocket* client)
 {
     if (!client) return;
@@ -224,17 +263,43 @@ void H264StreamServer::captureAndEncode()
     QScreen* screen = QGuiApplication::primaryScreen();
     if (!screen) return;
 
-    const QSize target = computeTargetSize(screen->size());
-    if (target.isEmpty()) return;
-
     QPixmap pix = screen->grabWindow(0);
     if (pix.isNull()) return;
 
     QImage img = pix.toImage();
     if (img.isNull()) return;
 
+    // --- 诊断：记录第一次擷取的实际尺寸 ---
+    static bool s_diagLogged = false;
+    if (!s_diagLogged) {
+        s_diagLogged = true;
+        h264Log(QStringLiteral("capture: grabWindow=%1x%2 pixDpr=%3 screenDpr=%4")
+                .arg(img.width()).arg(img.height())
+                .arg(pix.devicePixelRatio())
+                .arg(screen->devicePixelRatio()));
+    }
+
+    // --- 目标解析度：以「实体解析度」为基准 ---
+    QSize target = computeTargetSize(physicalSize(screen));
+
+    // 防护：若 grabWindow 只给逻辑像素（图比目标小），
+    // 硬放大不会增加细节只会更糊 → 退回实际拿到的尺寸
+    if (img.width() < target.width() || img.height() < target.height()) {
+        static bool s_warned = false;
+        if (!s_warned) {
+            s_warned = true;
+            h264Log(QStringLiteral("WARNING: grabWindow only returned %1x%2 "
+                                   "(logical pixels), cannot reach %3x%4 — "
+                                   "falling back to %5")
+                    .arg(img.width()).arg(img.height())
+                    .arg(target.width()).arg(target.height())
+                    .arg(computeTargetSize(img.size()).toString()));
+        }
+        target = computeTargetSize(img.size());
+    }
+
     if (img.size() != target) {
-        img = img.scaled(target, Qt::KeepAspectRatio, Qt::FastTransformation);
+        img = img.scaled(target, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     }
 
     if (!m_encoder) return;
@@ -250,7 +315,7 @@ void H264StreamServer::captureAndEncode()
     }
 
     QByteArray payload;
-    payload.reserve(256 * 1024);
+    payload.reserve(512 * 1024);
 
     if (!m_encoder->encodeFrame(img, &payload)) {
         if (!m_errorReported) {
