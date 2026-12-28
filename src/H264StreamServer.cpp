@@ -112,13 +112,14 @@ public:
             return false;
         }
 
-        const HRESULT hrDupl = output1->CreateOutputDuplication(&m_dupl);
+        // 正确的方法名是 DuplicateOutput（需要传入 D3D11 device）
+        const HRESULT hrDupl = output1->DuplicateOutput(m_device, &m_dupl);
         output1->Release();
         output->Release();
         adapter->Release();
 
         if (FAILED(hrDupl) || !m_dupl) {
-            m_err = QStringLiteral("CreateOutputDuplication failed");
+            m_err = QStringLiteral("DuplicateOutput failed");
             release();
             return false;
         }
@@ -129,19 +130,21 @@ public:
             return false;
         }
 
-        if (m_desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM
-            && m_desc.Format != DXGI_FORMAT_R8G8B8A8_UNORM) {
+        // 分辨率 / 像素格式都藏在 ModeDesc 里面
+        const DXGI_FORMAT fmt = m_desc.ModeDesc.Format;
+        if (fmt != DXGI_FORMAT_B8G8R8A8_UNORM
+            && fmt != DXGI_FORMAT_R8G8B8A8_UNORM) {
             m_err = QStringLiteral("unsupported desktop format");
             release();
             return false;
         }
 
         D3D11_TEXTURE2D_DESC tdesc = {};
-        tdesc.Width            = m_desc.Width;
-        tdesc.Height           = m_desc.Height;
+        tdesc.Width            = m_desc.ModeDesc.Width;
+        tdesc.Height           = m_desc.ModeDesc.Height;
         tdesc.MipLevels        = 1;
         tdesc.ArraySize        = 1;
-        tdesc.Format           = m_desc.Format;
+        tdesc.Format           = fmt;
         tdesc.SampleDesc.Count = 1;
         tdesc.Usage            = D3D11_USAGE_STAGING;
         tdesc.CPUAccessFlags   = D3D11_CPU_ACCESS_READ;
@@ -165,12 +168,13 @@ public:
         IDXGIResource* res = nullptr;
         DXGI_OUTDUPL_FRAME_INFO info = {};
 
-        HRESULT hr = m_dupl->AcNextFrame(8, &info, &res);
+        // 正确的方法名是 AcquireNextFrame
+        HRESULT hr = m_dupl->AcquireNextFrame(8, &info, &res);
         int tries = 0;
         while (FAILED(hr) && tries < 3
                && (hr == DXGI_ERROR_WAIT_TIMEOUT || hr == DXGI_ERROR_MORE_DATA)) {
             if (res) { res->Release(); res = nullptr; }
-            hr = m_dupl->AcNextFrame(0, &info, &res);
+            hr = m_dupl->AcquireNextFrame(0, &info, &res);
             ++tries;
         }
 
@@ -192,9 +196,9 @@ public:
             return false;
         }
 
-        const int w = int(m_desc.Width);
-        const int h = int(m_desc.Height);
-        const QImage::Format fmt = (m_desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM)
+        const int w = int(m_desc.ModeDesc.Width);
+        const int h = int(m_desc.ModeDesc.Height);
+        const QImage::Format fmt = (m_desc.ModeDesc.Format == DXGI_FORMAT_B8G8R8A8_UNORM)
                                    ? QImage::Format_ARGB32
                                    : QImage::Format_RGBA8888;
 
@@ -219,8 +223,8 @@ public:
         if (m_device)  { m_device->Release();  m_device = nullptr; }
     }
 
-    quint32 desktopWidth()  const { return m_desc.Width; }
-    quint32 desktopHeight() const { return m_desc.Height; }
+    quint32 desktopWidth()  const { return m_desc.ModeDesc.Width; }
+    quint32 desktopHeight() const { return m_desc.ModeDesc.Height; }
     QString lastError()     const { return m_err; }
 
 private:
